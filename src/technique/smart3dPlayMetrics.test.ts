@@ -25,7 +25,7 @@ function reincarnationQaSummary(
 }
 
 test('reincarnation QA fails without world landmarks', () => {
-  const frames = Array.from({ length: 40 }, (_, i) => ({ frame: i }))
+  const frames = Array.from({ length: 40 }, () => ({}))
   const qa = reincarnationQaSummary(frames, 20)
   assert.equal(qa.frameCount, 40)
   assert.equal(qa.worldOk, false)

@@ -20,6 +20,7 @@ import {
   techniqueCorrectionRegenerationFeedback,
   type TechniqueDetectionSummary,
   type TechniqueCorrectionFrameInsight,
+  type TrainPoseFrame,
 } from '../db'
 import { randomUUID, createHash } from 'crypto'
 import { parseFocus } from './drillCatalog'
@@ -2516,15 +2517,20 @@ router.get('/analysis/:id/smart3d-ideal-pose', async (req, res) => {
 
     const frames = proSeq
       .map((row) => {
+        const raw = row as TrainPoseFrame & {
+          frame?: number
+          frame_idx?: number
+          world?: Record<string, unknown>
+        }
         const frame =
-          typeof (row as { frame_idx?: number }).frame_idx === 'number'
-            ? (row as { frame_idx: number }).frame_idx
-            : typeof (row as { frame?: number }).frame === 'number'
-              ? (row as { frame: number }).frame
+          typeof raw.frame_idx === 'number'
+            ? raw.frame_idx
+            : typeof raw.frame === 'number'
+              ? raw.frame
               : NaN
-        const landmarks = (row as { landmarks?: Record<string, unknown> }).landmarks
+        const landmarks = raw.landmarks as Record<string, unknown> | undefined
         if (!Number.isFinite(frame) || !landmarks || typeof landmarks !== 'object') return null
-        const world = (row as { world?: Record<string, unknown> }).world
+        const world = raw.world
         return {
           frame,
           landmarks,
