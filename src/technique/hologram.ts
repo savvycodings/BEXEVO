@@ -128,7 +128,19 @@ const KEYPOINTS_WORKFLOW = path.join(process.cwd(), 'workflows', 'sdpose_keypoin
 const COMFY_NODES = { frame: '10', prompt: '20', negative: '21', sampler: '50', keypoints: '90' }
 /** Nano Banana 2 on OpenRouter (gemini-2.5-flash-image = original Nano Banana). */
 const DEFAULT_OPENROUTER_HOLOGRAM_MODEL = 'google/gemini-3.1-flash-image'
-const HOLOGRAM_UPLOAD_ROOT = path.join(process.cwd(), 'uploads', 'technique-holograms')
+/**
+ * Player/Ideal Seedance stills + orbit mp4s. Prefer the Railway volume so
+ * ExoPlayer stops 404ing after every redeploy (ephemeral cwd uploads vanish).
+ */
+export function hologramUploadRoot(): string {
+  const env = process.env.HOLOGRAM_UPLOAD_ROOT?.trim()
+  if (env) return env
+  const railway = '/data/pro-library/technique-holograms'
+  if (fs.existsSync('/data/pro-library')) return railway
+  return path.join(process.cwd(), 'uploads', 'technique-holograms')
+}
+
+const HOLOGRAM_UPLOAD_ROOT = hologramUploadRoot()
 
 /** Fallback crop centre when the player is not detected; the player sits a little below centre in portrait clips. */
 const CROP_CX = 0.5

@@ -101,6 +101,7 @@ import {
 import {
   generateHologram,
   generateHologramFromStill,
+  hologramUploadRoot,
   HOLOGRAM_PROMPT_WHITE,
   HologramError,
   isHologramConfigured,
@@ -742,7 +743,7 @@ function keepHologramKeys(next: unknown) {
 
 /** Newest orbit mp4 already on disk for this analysis (relative /uploads path), if any. */
 function findSavedOrbitVideo(analysisId: string): string | null {
-  const dir = path.join(process.cwd(), 'uploads', 'technique-holograms', analysisId)
+  const dir = path.join(hologramUploadRoot(), analysisId)
   if (!fs.existsSync(dir)) return null
   const files = fs
     .readdirSync(dir)
@@ -1458,6 +1459,20 @@ router.post('/analyze', async (req, res) => {
     }
 
     let metrics: any = { ...modalRes.metrics }
+    {
+      const poseRows = Array.isArray(metrics?.pose_data) ? metrics.pose_data : []
+      const worldN = poseRows.filter(
+        (r: { world?: unknown }) =>
+          r?.world && typeof r.world === 'object' && Object.keys(r.world as object).length >= 8
+      ).length
+      console.log('[Technique] Modal pose world coverage', {
+        analysisId,
+        modalUrl: String(process.env.MODAL_WEBHOOK_URL || '').slice(0, 80),
+        poseRows: poseRows.length,
+        worldRows: worldN,
+        worldRatio: poseRows.length ? Number((worldN / poseRows.length).toFixed(3)) : 0,
+      })
+    }
     const declaredFromClient = userShotFromAnalyzeBody(req.body)
     if (declaredFromClient) {
       metrics = { ...metrics, user_shot: declaredFromClient }
@@ -2458,6 +2473,120 @@ router.get('/analysis/:id/joints', async (req, res) => {
   } catch (e: any) {
     console.error('[Technique][joints] error', e)
     return res.status(500).json({ error: 'Failed to compute joint angles' })
+  }
+})
+
+/**
+ * Smart 3D Ideal Form: full MediaPipe poseSequence for the top retrieval neighbour
+ * (Neon train_sample), plus that clip's resolved contact frame. Compare/Overlay use this
+ * so Ideal is driven by the pro library swing, not a procedural fake.
+ */
+router.get('/analysis/:id/smart3d-ideal-pose', async (req, res) => {
+  try {
+    const userId = await resolveUserId(req)
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' })
+    const { id } = req.params
+    if (!id) return res.status(400).json({ error: 'Missing analysis id' })
+    const analysis = await db.query.techniqueAnalysis.findFirst({
+      where: (ta, { and, eq: _eq }) => and(_eq(ta.id, id), _eq(ta.userId, userId)),
+    })
+    if (!analysis) return res.status(404).json({ error: 'Analysis not found' })
+
+    const metricsObj = (analysis.metrics ?? {}) as Record<string, unknown>
+    const retrievalBlock = metricsObj.retrieval as
+      | {
+          neighbors?: Array<{
+            train_sample_id: string
+            stroke_name?: string
+            stroke_label?: string
+            stroke_preset?: string
+          }>
+        }
+      | undefined
+    const topNeighbor = retrievalBlock?.neighbors?.[0]
+    if (!topNeighbor?.train_sample_id) {
+      return res.status(404).json({ error: 'No pro-library neighbour for this analysis' })
+    }
+
+    const proSeq = await getTrainSamplePoseSequence(topNeighbor.train_sample_id)
+    const meta = await getTrainSampleImpactMeta(topNeighbor.train_sample_id)
+    if (!proSeq?.length) {
+      return res.status(404).json({ error: 'Pro pose sequence is empty' })
+    }
+
+    const frames = proSeq
+      .map((row) => {
+        const frame =
+          typeof (row as { frame_idx?: number }).frame_idx === 'number'
+            ? (row as { frame_idx: number }).frame_idx
+            : typeof (row as { frame?: number }).frame === 'number'
+              ? (row as { frame: number }).frame
+              : NaN
+        const landmarks = (row as { landmarks?: Record<string, unknown> }).landmarks
+        if (!Number.isFinite(frame) || !landmarks || typeof landmarks !== 'object') return null
+        const world = (row as { world?: Record<string, unknown> }).world
+        return {
+          frame,
+          landmarks,
+          ...(world && typeof world === 'object' ? { world } : {}),
+        }
+      })
+      .filter(Boolean) as Array<{
+      frame: number
+      landmarks: Record<string, unknown>
+      world?: Record<string, unknown>
+    }>
+
+    if (!frames.length) {
+      return res.status(404).json({ error: 'Pro pose frames could not be normalized' })
+    }
+
+    const totalFrames = meta?.totalFrames ?? meta?.frameCount ?? frames.length
+    const fps =
+      totalFrames > 1 && typeof metricsObj.duration_ms === 'number' && metricsObj.duration_ms > 0
+        ? Math.min(120, Math.max(12, (totalFrames / (metricsObj.duration_ms as number)) * 1000))
+        : 30
+    // Prefer the train clip's own fps estimate from totalFrames when user fps is known.
+    const userBiomech = metricsObj.biomechanics_summary as { timing?: { fps?: number } } | undefined
+    const proFps =
+      typeof userBiomech?.timing?.fps === 'number' && userBiomech.timing.fps > 0
+        ? userBiomech.timing.fps
+        : fps
+
+    const label =
+      (typeof topNeighbor.stroke_label === 'string' && topNeighbor.stroke_label.trim()) ||
+      (typeof topNeighbor.stroke_name === 'string' && topNeighbor.stroke_name.trim()) ||
+      (typeof topNeighbor.stroke_preset === 'string' && topNeighbor.stroke_preset.trim()) ||
+      'pro reference'
+
+    const impactFrame = meta?.impactFrame ?? null
+    const frameNums = frames.map((f) => f.frame)
+    const startFrame = Math.min(...frameNums)
+    const endFrame = Math.max(...frameNums)
+    const worldFrames = frames.filter((f) => f.world && Object.keys(f.world).length >= 8).length
+
+    return res.json({
+      trainSampleId: topNeighbor.train_sample_id,
+      strokeLabel: label,
+      impactFrame,
+      totalFrames,
+      fps: proFps,
+      /** Full swing window for contact-warped Compare/Overlay Play. */
+      stroke: {
+        startFrame,
+        contactFrame: impactFrame,
+        endFrame,
+        contactAt:
+          endFrame > startFrame && impactFrame != null
+            ? Math.max(0.05, Math.min(0.95, (impactFrame - startFrame) / (endFrame - startFrame)))
+            : 0.65,
+      },
+      hasWorld: worldFrames / frames.length >= 0.5,
+      frames,
+    })
+  } catch (err) {
+    console.error('[Technique] smart3d-ideal-pose failed', err)
+    return res.status(500).json({ error: 'Failed to load Ideal Form pose' })
   }
 })
 

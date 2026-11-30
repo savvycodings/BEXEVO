@@ -21,6 +21,7 @@ import { getFromAddress, isEmailConfigured } from './lib/email/resendClient'
 import bodyParser from 'body-parser'
 import path from 'path'
 import { proLibraryRoot } from './technique/proShotLibrary'
+import { hologramUploadRoot } from './technique/hologram'
 import { streamProLibrarySource } from './technique/proLibrarySourceStream'
 import {
   handleMetaWebhookEvent,
@@ -184,6 +185,8 @@ app.get('/user-data-deletion', (_req, res) => sendDataDeletion(res))
 
 mountE2eRoutes(app)
 
+// Seedance stills/orbits live on the Railway volume when present (see hologramUploadRoot).
+app.use('/uploads/technique-holograms', express.static(hologramUploadRoot()))
 app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')))
 // Drill progression videos (Railway bucket via DRILLS_S3_*).
 app.use('/drills', drillsMediaRouter)

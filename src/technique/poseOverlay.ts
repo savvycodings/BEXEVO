@@ -20,6 +20,10 @@ export function slimPoseRowForOverlay(row: unknown): Record<string, unknown> | n
   const lm = r.landmarks
   if (!lm || typeof lm !== 'object') return null
   const out: Record<string, unknown> = { frame, landmarks: lm }
+  // Smart 3D reincarnation needs world joints when the analyzer stored them.
+  if (r.world && typeof r.world === 'object' && !Array.isArray(r.world)) {
+    out.world = r.world
+  }
   if (Array.isArray(r.racket_bbox) && r.racket_bbox.length === 4) {
     out.racket_bbox = r.racket_bbox
   }
