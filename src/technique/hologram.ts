@@ -140,6 +140,18 @@ export function hologramUploadRoot(): string {
   return path.join(process.cwd(), 'uploads', 'technique-holograms')
 }
 
+/**
+ * Map a public `/uploads/technique-holograms/...` URL to the on-disk file under hologramUploadRoot.
+ * Do not use process.cwd() — on Railway the volume is not under cwd.
+ */
+export function hologramStoredFile(publicPath: string): string | null {
+  const prefix = '/uploads/technique-holograms/'
+  if (!publicPath.startsWith(prefix)) return null
+  const rest = publicPath.slice(prefix.length).replace(/^[/\\]+/, '')
+  if (!rest || rest.includes('..') || path.isAbsolute(rest)) return null
+  return path.join(hologramUploadRoot(), rest)
+}
+
 const HOLOGRAM_UPLOAD_ROOT = hologramUploadRoot()
 
 /** Fallback crop centre when the player is not detected; the player sits a little below centre in portrait clips. */

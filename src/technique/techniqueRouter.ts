@@ -102,6 +102,7 @@ import {
 import {
   generateHologram,
   generateHologramFromStill,
+  hologramStoredFile,
   hologramUploadRoot,
   HOLOGRAM_PROMPT_WHITE,
   HologramError,
@@ -5109,7 +5110,7 @@ async function healOrbitFromDisk(
   if (cached.orbitVideo) return false
   const rel = findSavedOrbitVideo(analysisId)
   if (!rel) return false
-  const abs = path.join(process.cwd(), rel.replace(/^\//, ''))
+  const abs = hologramStoredFile(rel) ?? path.join(process.cwd(), rel.replace(/^\//, ''))
   if (!fs.existsSync(abs)) return false
   const finishedAt = new Date().toISOString()
   const startedAt = (job?.startedAt as string | undefined) ?? finishedAt
@@ -5153,10 +5154,34 @@ async function startOrbitIfNeeded(
   if (!isHologramOrbitConfigured()) return false
   if (await healOrbitFromDisk(analysisId, cached, metrics)) return false
   const live = parseCachedHologram(metrics.hologram) ?? cached
-  if (live.orbitVideo) return false
+  if (live.orbitVideo) {
+    // Stale Neon URL with missing disk file (ephemeral cwd or wrong root) — clear and regenerate.
+    const orbitDisk =
+      hologramStoredFile(live.orbitVideo) ??
+      (live.orbitVideo.startsWith('/uploads/')
+        ? path.join(process.cwd(), live.orbitVideo.replace(/^\//, ''))
+        : null)
+    const orbitOk =
+      live.orbitVideo.startsWith('http://') ||
+      live.orbitVideo.startsWith('https://') ||
+      (orbitDisk != null && fs.existsSync(orbitDisk))
+    if (orbitOk) return false
+    console.warn('[Technique][hologram] orbit URL missing on disk — regenerating', {
+      analysisId,
+      orbitVideo: live.orbitVideo,
+      orbitDisk,
+    })
+    await writeHologramState(analysisId, {
+      hologram: { ...live, orbitVideo: undefined, orbitFrames: undefined },
+      hologram_orbit_job: null,
+    })
+    metrics.hologram = { ...live, orbitVideo: undefined, orbitFrames: undefined }
+    delete metrics.hologram_orbit_job
+  }
   const job = readHologramJob({ hologram_job: metrics.hologram_orbit_job })
   if (job?.status === 'running') return false
-  const imagePath = path.join(process.cwd(), live.image.replace(/^\//, ''))
+  const imagePath =
+    hologramStoredFile(live.image) ?? path.join(process.cwd(), live.image.replace(/^\//, ''))
   if (!fs.existsSync(imagePath)) return false
   const orbitStartedAt = new Date().toISOString()
   await writeHologramState(analysisId, { hologram_orbit_job: { status: 'running', startedAt: orbitStartedAt } })
@@ -5353,10 +5378,14 @@ async function ensureProHologram(
       return
     }
     const job = proJobOf(metrics)
+    // Retry volume/path ENOENT failures after deploy; keep hard "unavailable" / non-retryable fails.
+    const proRetryable =
+      /missing|ENOENT|no such file|could not find the hologram still|volume path/i.test(job?.error ?? '')
     if (
       job?.status === 'failed' &&
       job.error !== 'unavailable' &&
-      !/did not finish/i.test(job.error ?? '')
+      !/did not finish/i.test(job.error ?? '') &&
+      !proRetryable
     ) {
       return
     }
@@ -5744,7 +5773,8 @@ router.post('/hologram', async (req, res) => {
               : {}),
         })
         if (!startOrbit) return
-        const imagePath = path.join(process.cwd(), result.image.replace(/^\//, ''))
+        const imagePath =
+          hologramStoredFile(result.image) ?? path.join(process.cwd(), result.image.replace(/^\//, ''))
         try {
           console.log('[Technique][hologram] orbit start', {
             analysisId,

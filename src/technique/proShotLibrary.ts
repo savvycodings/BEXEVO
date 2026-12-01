@@ -1,6 +1,12 @@
 import fs from 'fs'
 import path from 'path'
-import type { HologramKeypoints, HologramOrbitFrame, HologramPartId, HologramResult } from './hologram'
+import {
+  hologramStoredFile,
+  type HologramKeypoints,
+  type HologramOrbitFrame,
+  type HologramPartId,
+  type HologramResult,
+} from './hologram'
 import type { HologramOrbit } from './hologramOrbit'
 import { HOLOGRAM_PART_IDS } from './hologramGrid'
 
@@ -181,6 +187,9 @@ export function proStoredFile(publicPath: string): string | null {
   }
   if (publicPath.startsWith('/pro-library/')) {
     return path.join(proLibraryRoot(), 'renders', path.basename(publicPath))
+  }
+  if (publicPath.startsWith('/uploads/technique-holograms/')) {
+    return hologramStoredFile(publicPath)
   }
   if (publicPath.startsWith('/uploads/')) {
     return path.join(process.cwd(), publicPath.replace(/^\//, ''))

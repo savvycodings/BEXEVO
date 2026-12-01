@@ -335,6 +335,11 @@ export async function generateHologramOrbit(opts: {
   /** Write the mp4 here when it should be reused (the pro library), not stored per analysis. */
   output?: { absolutePath: string; publicPath: string }
 }): Promise<HologramOrbit> {
+  if (!opts.imagePath || !fs.existsSync(opts.imagePath)) {
+    throw new Error(
+      `ENOENT: hologram still missing at ${opts.imagePath || '(empty path)'} — expected under hologramUploadRoot / volume`
+    )
+  }
   const still = fs.readFileSync(opts.imagePath)
   const padded = await padPortrait(still)
   const video = await openRouterVideo(padded, opts.look ?? 'blue')
@@ -421,6 +426,10 @@ export function orbitFailureMessage(err: unknown): string {
   }
   if (/timed out/i.test(message)) return 'Orbit timed out while generating the video.'
   if (/OPENROUTER_API_KEY/i.test(message)) return 'Orbit is not configured (missing OpenRouter key).'
+  // Volume vs cwd mismatch — still written under /data/pro-library, orbit opened /app/uploads.
+  if (/ENOENT|no such file or directory|hologram files? are missing|Ideal Form hologram file/i.test(message)) {
+    return 'Orbit could not find the hologram still on disk. Retry after the volume path fix.'
+  }
   return 'Failed to build the orbit video'
 }
 
