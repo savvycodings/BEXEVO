@@ -1,20 +1,15 @@
 {
   "compilerOptions": {
-
     "target": "ESNext",
-
     "module": "CommonJS",
     "rootDir": "./src",
     "moduleResolution": "node",
-
+    "ignoreDeprecations": "6.0",
     "outDir": "./dist",
-
     "allowSyntheticDefaultImports": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
-
     "strict": true,
-
     "skipLibCheck": true
   },
   "include": ["src/**/*"],

@@ -9,7 +9,7 @@ import { normalizeTarget, type FollowTarget } from "./followTargets";
 /**
  * One-way follows of coaches and countries (no approval, no notification).
  *   GET    /me                      -> { coaches: string[], countries: string[] } newest first
- *   GET    /:targetType/:targetId   -> { following, followerCount }
+ *   GET    /:targetType/:targetId   -> { following, followerCount, followingCount? }
  *   PUT    /:targetType/:targetId   -> follow (idempotent)
  *   DELETE /:targetType/:targetId   -> unfollow (idempotent, no role check)
  */
@@ -39,6 +39,15 @@ async function followerCount(target: FollowTarget): Promise<number> {
     .select({ n: count() })
     .from(follow)
     .where(and(eq(follow.targetType, target.targetType), eq(follow.targetId, target.targetId)));
+  return Number(rows[0]?.n ?? 0);
+}
+
+/** How many coaches/countries this user follows (for a coach profile’s “Following” stat). */
+async function followingCountForUser(userId: string): Promise<number> {
+  const rows = await db
+    .select({ n: count() })
+    .from(follow)
+    .where(eq(follow.followerUserId, userId));
   return Number(rows[0]?.n ?? 0);
 }
 
@@ -138,7 +147,16 @@ router.get("/:targetType/:targetId", async (req, res) => {
       isFollowing(userId, check.target),
       followerCount(check.target),
     ]);
-    return res.json({ following, followerCount: followers });
+    const payload: {
+      following: boolean;
+      followerCount: number;
+      followingCount?: number;
+    } = { following, followerCount: followers };
+    // Coach profiles also show how many people/countries that coach follows.
+    if (check.target.targetType === "coach") {
+      payload.followingCount = await followingCountForUser(check.target.targetId);
+    }
+    return res.json(payload);
   } catch (e) {
     console.error("[Follows] state error", e);
     return res.status(500).json({ error: "Failed to load follow state" });
@@ -150,13 +168,33 @@ router.put("/:targetType/:targetId", async (req, res) => {
     const userId = await resolveUserId(req);
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
     const check = await checkTarget(req, userId, "follow");
-    if (!check.ok) return res.status(check.status).json({ error: check.error });
+    if (!check.ok) {
+      console.warn("[Follows] follow rejected", {
+        userId,
+        targetType: req.params.targetType,
+        targetId: req.params.targetId,
+        status: check.status,
+        error: check.error,
+      });
+      return res.status(check.status).json({ error: check.error });
+    }
 
     await db
       .insert(follow)
       .values({ id: randomUUID(), followerUserId: userId, ...check.target })
       .onConflictDoNothing({ target: [follow.followerUserId, follow.targetType, follow.targetId] });
-    return res.json({ following: true, followerCount: await followerCount(check.target) });
+    const payload: {
+      following: boolean;
+      followerCount: number;
+      followingCount?: number;
+    } = {
+      following: true,
+      followerCount: await followerCount(check.target),
+    };
+    if (check.target.targetType === "coach") {
+      payload.followingCount = await followingCountForUser(check.target.targetId);
+    }
+    return res.json(payload);
   } catch (e) {
     console.error("[Follows] follow error", e);
     return res.status(500).json({ error: "Failed to follow" });
@@ -179,7 +217,18 @@ router.delete("/:targetType/:targetId", async (req, res) => {
           eq(follow.targetId, check.target.targetId)
         )
       );
-    return res.json({ following: false, followerCount: await followerCount(check.target) });
+    const payload: {
+      following: boolean;
+      followerCount: number;
+      followingCount?: number;
+    } = {
+      following: false,
+      followerCount: await followerCount(check.target),
+    };
+    if (check.target.targetType === "coach") {
+      payload.followingCount = await followingCountForUser(check.target.targetId);
+    }
+    return res.json(payload);
   } catch (e) {
     console.error("[Follows] unfollow error", e);
     return res.status(500).json({ error: "Failed to unfollow" });
