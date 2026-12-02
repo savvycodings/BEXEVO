@@ -109,6 +109,99 @@ const FILES = [
       'Volea de reves (cortada)__Backhand volley (slice)/01-primera-progresion__primary-progression/video/Entreno manos juntas.mp4'
     ),
   },
+  // Bote pronto / Early bounce — primary + secondary only
+  {
+    key: 'bote-pronto/01-primary.mp4',
+    file: path.join(
+      ROOT,
+      'Bote pronto__Early bounce/01-primera-progresion__primary-progression/video/Bote pronto progresion.mp4'
+    ),
+  },
+  {
+    key: 'bote-pronto/02-secondary.mp4',
+    file: path.join(
+      ROOT,
+      'Bote pronto__Early bounce/02-segunda-progresion__secondary-progression/video/Bote pronto 2da progresion.mp4'
+    ),
+  },
+  // Saques / Serves — final only (left side of the court)
+  {
+    key: 'saques/04-final.mp4',
+    file: path.join(
+      ROOT,
+      'Saques__Serves/04-golpe-final-extras__final-shot-extras/video/Saque final (Lado izq de la pista).mp4'
+    ),
+  },
+  // Globo de derecha / Forehand lob — primary + final (left side)
+  {
+    key: 'globo-derecha/01-primary.mp4',
+    file: path.join(
+      ROOT,
+      'Globo de derecha__Forehand lob/01-primera-progresion__primary-progression/video/Globo de derecha 1ra progresion (Lado Izquierdo de la pista).mp4'
+    ),
+  },
+  {
+    key: 'globo-derecha/04-final.mp4',
+    file: path.join(
+      ROOT,
+      'Globo de derecha__Forehand lob/04-golpe-final-extras__final-shot-extras/video/Globo de derecha  final  (Lado Izquierdo de la pista).mp4'
+    ),
+  },
+  // Globo de pared derecha / Forehand lob off the wall — primary only
+  {
+    key: 'globo-pared-derecha/01-primary.mp4',
+    file: path.join(
+      ROOT,
+      'Globo de pared derecha__Forehand lob off the wall/01-primera-progresion__primary-progression/video/Globo de pared Derecha (Lado izquierdo de la pista).mp4'
+    ),
+  },
+  // Globo de revés sin pared / Backhand lob — primary only
+  {
+    key: 'globo-reves/01-primary.mp4',
+    file: path.join(
+      ROOT,
+      'Globo de reves__Backhand lob/01-primera-progresion__primary-progression/video/Globo de reves sin pared lado Izq de la pista.mp4'
+    ),
+  },
+  // Chiquita con pared — primary only
+  {
+    key: 'chiquita-pared/01-primary.mp4',
+    file: path.join(
+      ROOT,
+      'Chiquita con pared__Chiquita off the wall/01-primera-progresion__primary-progression/video/Chiquita con pared.mp4'
+    ),
+  },
+  // Giro de doble pared lado revés — primary + final
+  {
+    key: 'doble-pared-reves/01-primary.mp4',
+    file: path.join(
+      ROOT,
+      'Giro de doble pared lado reves__Backhand double-wall turn/01-primera-progresion__primary-progression/video/Giro de doble pared lado reves 1 progresion.mp4'
+    ),
+  },
+  {
+    key: 'doble-pared-reves/04-final.mp4',
+    file: path.join(
+      ROOT,
+      'Giro de doble pared lado reves__Backhand double-wall turn/04-golpe-final-extras__final-shot-extras/video/Giro de doble pared lado reves.mp4'
+    ),
+  },
+  // Globo de pared revés — primary only, right side
+  {
+    key: 'globo-pared-reves/01-primary.mp4',
+    file: path.join(
+      ROOT,
+      'Globo de pared reves__Backhand lob off the wall/01-primera-progresion__primary-progression/video/Globo de pared Reves (Lado derecho de la pista).mp4'
+    ),
+  },
+  // Lado derecho, lateral fondo — primary only
+  {
+    key: 'lateral-fondo-derecha/01-primary.mp4',
+    file: path.join(
+      ROOT,
+      'Lado derecho lateral fondo__Right side side-to-back wall/01-primera-progresion__primary-progression/video/Lado derercho, lateral fondo.mp4'
+    ),
+  },
 ]
 
 async function uploadOne({ key, file }) {
