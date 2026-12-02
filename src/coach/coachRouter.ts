@@ -2,7 +2,7 @@ import express from "express";
 import multer from "multer";
 import { fromNodeHeaders } from "better-auth/node";
 import { randomUUID } from "crypto";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import fs from "fs";
 import path from "path";
 import { v2 as cloudinary } from "cloudinary";
@@ -10,6 +10,7 @@ import { auth } from "../auth";
 import {
   db,
   coachGalleryPhoto,
+  coachProfileReview,
   coachProfileSection,
   coachReviewAnnotation,
   coachSentVideo,
@@ -1109,6 +1110,313 @@ router.post("/profile-sections", async (req, res) => {
   } catch (e: any) {
     console.error("[Coach] profile section create error", e);
     return res.status(500).json({ error: "Failed to save profile section" });
+  }
+});
+
+let coachProfileReviewTableReady: Promise<void> | null = null;
+
+/** Local/ngrok DBs may lag migrations — create the table once if missing. */
+function ensureCoachProfileReviewTable(): Promise<void> {
+  if (!coachProfileReviewTableReady) {
+    coachProfileReviewTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS "coach_profile_review" (
+          "id" text PRIMARY KEY NOT NULL,
+          "coachUserId" text NOT NULL REFERENCES "user"("id") ON DELETE cascade,
+          "authorUserId" text NOT NULL REFERENCES "user"("id") ON DELETE cascade,
+          "stars" integer NOT NULL,
+          "body" text NOT NULL,
+          "trainedAt" timestamp,
+          "clubLabel" text,
+          "createdAt" timestamp DEFAULT now() NOT NULL,
+          "updatedAt" timestamp DEFAULT now() NOT NULL
+        )
+      `);
+      await db.execute(sql`
+        CREATE UNIQUE INDEX IF NOT EXISTS "coach_profile_review_author_coach_idx"
+          ON "coach_profile_review" ("coachUserId", "authorUserId")
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS "coach_profile_review_coach_created_idx"
+          ON "coach_profile_review" ("coachUserId", "createdAt")
+      `);
+    })().catch((e) => {
+      coachProfileReviewTableReady = null;
+      throw e;
+    });
+  }
+  return coachProfileReviewTableReady;
+}
+
+function shortAuthorName(name: string | null | undefined): string {
+  const trimmed = typeof name === "string" ? name.trim() : "";
+  if (!trimmed) return "Player";
+  const parts = trimmed.split(/\s+/).filter(Boolean);
+  if (parts.length === 1) return parts[0]!;
+  const last = parts[parts.length - 1]!;
+  const initial = last.charAt(0).toUpperCase();
+  return `${parts[0]} ${initial}.`;
+}
+
+function buildStarBreakdown(starValues: number[]): Array<{
+  stars: number;
+  count: number;
+  percent: number;
+}> {
+  const counts = [0, 0, 0, 0, 0, 0];
+  for (const s of starValues) {
+    if (s >= 1 && s <= 5) counts[s]! += 1;
+  }
+  const total = starValues.length;
+  return [5, 4, 3, 2, 1].map((stars) => {
+    const count = counts[stars] ?? 0;
+    const percent = total === 0 ? 0 : Math.round((count / total) * 100);
+    return { stars, count, percent };
+  });
+}
+
+/** Public star reviews for a coach profile (average, histogram, list). */
+router.get("/:coachUserId/profile-reviews", async (req, res) => {
+  try {
+    const coachUserId = String(req.params?.coachUserId || "").trim();
+    if (!coachUserId) return res.status(400).json({ error: "Missing coach user id" });
+
+    await ensureCoachProfileReviewTable();
+
+    const rows = await db
+      .select({
+        id: coachProfileReview.id,
+        stars: coachProfileReview.stars,
+        body: coachProfileReview.body,
+        trainedAt: coachProfileReview.trainedAt,
+        clubLabel: coachProfileReview.clubLabel,
+        createdAt: coachProfileReview.createdAt,
+        authorUserId: coachProfileReview.authorUserId,
+        authorName: user.name,
+        authorImage: user.image,
+      })
+      .from(coachProfileReview)
+      .innerJoin(user, eq(user.id, coachProfileReview.authorUserId))
+      .where(eq(coachProfileReview.coachUserId, coachUserId))
+      .orderBy(desc(coachProfileReview.createdAt))
+      .limit(200);
+
+    const starValues = rows.map((r) => r.stars);
+    const reviewCount = starValues.length;
+    const averageRating =
+      reviewCount === 0
+        ? 0
+        : Math.round(
+            (starValues.reduce((sum, s) => sum + s, 0) / reviewCount) * 10
+          ) / 10;
+    const breakdown = buildStarBreakdown(starValues);
+
+    return res.json({
+      coachUserId,
+      averageRating,
+      reviewCount,
+      breakdown,
+      reviews: rows.map((r) => ({
+        id: r.id,
+        stars: r.stars,
+        body: r.body,
+        trainedAt: r.trainedAt instanceof Date ? r.trainedAt.toISOString() : r.trainedAt,
+        clubLabel: r.clubLabel,
+        createdAt:
+          r.createdAt instanceof Date ? r.createdAt.toISOString() : String(r.createdAt),
+        authorUserId: r.authorUserId,
+        authorName: shortAuthorName(r.authorName),
+        authorImageUri: r.authorImage,
+      })),
+    });
+  } catch (e: any) {
+    console.error("[Coach] profile-reviews GET error", e);
+    return res.status(500).json({ error: "Failed to load reviews" });
+  }
+});
+
+/** Create or update the signed-in user's star review for a coach. */
+router.post("/:coachUserId/profile-reviews", async (req, res) => {
+  try {
+    const authorUserId = await resolveUserId(req);
+    if (!authorUserId) return res.status(401).json({ error: "Unauthorized" });
+
+    const coachUserId = String(req.params?.coachUserId || "").trim();
+    if (!coachUserId) return res.status(400).json({ error: "Missing coach user id" });
+    if (coachUserId === authorUserId) {
+      return res.status(400).json({ error: "You cannot review yourself" });
+    }
+
+    const starsRaw = Number((req.body as { stars?: unknown })?.stars);
+    const stars = Math.round(starsRaw);
+    if (!Number.isFinite(stars) || stars < 1 || stars > 5) {
+      return res.status(400).json({ error: "stars must be 1–5" });
+    }
+
+    const bodyText = String((req.body as { body?: unknown })?.body ?? "").trim();
+    if (!bodyText) return res.status(400).json({ error: "body is required" });
+    if (bodyText.length > 500) return res.status(400).json({ error: "Review too long" });
+
+    const clubRaw = (req.body as { clubLabel?: unknown })?.clubLabel;
+    const clubLabel =
+      typeof clubRaw === "string" && clubRaw.trim()
+        ? clubRaw.trim().slice(0, 120)
+        : null;
+
+    let trainedAt: Date | null = null;
+    const trainedRaw = (req.body as { trainedAt?: unknown })?.trainedAt;
+    if (typeof trainedRaw === "string" && trainedRaw.trim()) {
+      const d = new Date(trainedRaw);
+      if (!Number.isNaN(d.getTime())) trainedAt = d;
+    }
+
+    await ensureCoachProfileReviewTable();
+
+    const existing = await db
+      .select({ id: coachProfileReview.id })
+      .from(coachProfileReview)
+      .where(
+        and(
+          eq(coachProfileReview.coachUserId, coachUserId),
+          eq(coachProfileReview.authorUserId, authorUserId)
+        )
+      )
+      .limit(1);
+
+    const now = new Date();
+    let reviewId = existing[0]?.id;
+    if (reviewId) {
+      await db
+        .update(coachProfileReview)
+        .set({
+          stars,
+          body: bodyText,
+          trainedAt,
+          clubLabel,
+          updatedAt: now,
+        })
+        .where(eq(coachProfileReview.id, reviewId));
+    } else {
+      reviewId = randomUUID();
+      await db.insert(coachProfileReview).values({
+        id: reviewId,
+        coachUserId,
+        authorUserId,
+        stars,
+        body: bodyText,
+        trainedAt,
+        clubLabel,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    const author = await db.query.user.findFirst({
+      where: (u, { eq: _eq }) => _eq(u.id, authorUserId),
+    });
+
+    return res.json({
+      ok: true,
+      review: {
+        id: reviewId,
+        stars,
+        body: bodyText,
+        trainedAt: trainedAt?.toISOString() ?? null,
+        clubLabel,
+        createdAt: now.toISOString(),
+        authorUserId,
+        authorName: shortAuthorName(author?.name),
+        authorImageUri: author?.image ?? null,
+      },
+    });
+  } catch (e: any) {
+    console.error("[Coach] profile-reviews POST error", e);
+    return res.status(500).json({ error: "Failed to save review" });
+  }
+});
+
+let coachCreateProfileColumnsReady: Promise<void> | null = null;
+
+/** Local/ngrok DBs may lag migrations — add create-profile columns once if missing. */
+function ensureCoachCreateProfileColumns(): Promise<void> {
+  if (!coachCreateProfileColumnsReady) {
+    coachCreateProfileColumnsReady = (async () => {
+      await db.execute(sql`
+        ALTER TABLE "user_profile"
+          ADD COLUMN IF NOT EXISTS "coachExperienceKey" text
+      `);
+      await db.execute(sql`
+        ALTER TABLE "user_profile"
+          ADD COLUMN IF NOT EXISTS "coachCertifications" text[] NOT NULL DEFAULT '{}'
+      `);
+      await db.execute(sql`
+        ALTER TABLE "user_profile"
+          ADD COLUMN IF NOT EXISTS "coachAvailableOnline" boolean NOT NULL DEFAULT true
+      `);
+    })().catch((e) => {
+      coachCreateProfileColumnsReady = null;
+      throw e;
+    });
+  }
+  return coachCreateProfileColumnsReady;
+}
+
+/**
+ * Persist create-profile extras (experience / certifications / online) for the signed-in coach.
+ * Safe before formal migrate thanks to ensureCoachCreateProfileColumns.
+ */
+router.put("/create-profile-extras", async (req, res) => {
+  try {
+    const userId = await resolveUserId(req);
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const profile = await db.query.userProfile.findFirst({
+      where: (p, { eq: _eq }) => _eq(p.userId, userId),
+    });
+    if (profile?.coachStudentRole !== "coach") {
+      return res.status(403).json({ error: "Only coaches can update coach profile extras" });
+    }
+
+    await ensureCoachCreateProfileColumns();
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const experienceRaw = body.coachExperienceKey;
+    const coachExperienceKey =
+      typeof experienceRaw === "string" && experienceRaw.trim().length > 0
+        ? experienceRaw.trim().slice(0, 40)
+        : null;
+
+    const certsRaw = body.coachCertifications;
+    const coachCertifications = Array.isArray(certsRaw)
+      ? certsRaw
+          .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+          .map((c) => c.trim().slice(0, 120))
+          .slice(0, 20)
+      : [];
+
+    const onlineRaw = body.coachAvailableOnline;
+    const coachAvailableOnline =
+      typeof onlineRaw === "boolean" ? onlineRaw : profile.coachAvailableOnline ?? true;
+
+    await db
+      .update(userProfile)
+      .set({
+        coachExperienceKey,
+        coachCertifications,
+        coachAvailableOnline,
+        updatedAt: new Date(),
+      })
+      .where(eq(userProfile.userId, userId));
+
+    return res.json({
+      ok: true,
+      coachExperienceKey,
+      coachCertifications,
+      coachAvailableOnline,
+    });
+  } catch (e: any) {
+    console.error("[Coach] create-profile-extras save error", e);
+    return res.status(500).json({ error: "Failed to save coach profile extras" });
   }
 });
 

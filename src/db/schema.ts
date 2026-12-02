@@ -301,6 +301,8 @@ export const userProfile = pgTable("user_profile", {
   /** Racket Information from Profile Edit (see src/profile/racket.ts). */
   racket: jsonb("racket").$type<Racket>(),
   coachStudentRole: text("coachStudentRole").default("none"),
+  /** Chat presence shown to linked coach/student peers (`true` = online). */
+  chatOnline: boolean("chatOnline").notNull().default(true),
   gender: text("gender"),
   dominantHand: text("dominantHand"),
   courtSide: text("courtSide"),
@@ -310,6 +312,12 @@ export const userProfile = pgTable("user_profile", {
   rankingValue: text("rankingValue"),
   /** Coach specialty keys (see src/coach/coachSpecialties.ts), max 5, in catalog order. */
   coachSpecialties: text("coachSpecialties").array().notNull().default([]),
+  /** Create-profile experience catalog key (e.g. `12_plus`). */
+  coachExperienceKey: text("coachExperienceKey"),
+  /** Create-profile certification keys / free-text labels. */
+  coachCertifications: text("coachCertifications").array().notNull().default([]),
+  /** Whether the coach offers online sessions. */
+  coachAvailableOnline: boolean("coachAvailableOnline").notNull().default(true),
   createdAt: timestamp("createdAt").notNull().defaultNow(),
   updatedAt: timestamp("updatedAt").notNull().defaultNow(),
 });
@@ -408,6 +416,42 @@ export const coachStudentChatMessage = pgTable(
       table.createdAt
     ),
     index("coach_student_chat_message_sender_idx").on(table.senderUserId),
+  ]
+);
+
+/**
+ * Public star reviews on a coach profile (student → coach).
+ * One review per author per coach (upsert on write).
+ */
+export const coachProfileReview = pgTable(
+  "coach_profile_review",
+  {
+    id: text("id").primaryKey(),
+    coachUserId: text("coachUserId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    authorUserId: text("authorUserId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    /** 1–5 */
+    stars: integer("stars").notNull(),
+    body: text("body").notNull(),
+    /** Optional session date shown as “Trained: …”. */
+    trainedAt: timestamp("trainedAt"),
+    /** Optional club / venue line. */
+    clubLabel: text("clubLabel"),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("coach_profile_review_author_coach_idx").on(
+      table.coachUserId,
+      table.authorUserId
+    ),
+    index("coach_profile_review_coach_created_idx").on(
+      table.coachUserId,
+      table.createdAt
+    ),
   ]
 );
 

@@ -4,7 +4,7 @@ import path from "path";
 import multer from "multer";
 import { randomUUID } from "crypto";
 import { fromNodeHeaders } from "better-auth/node";
-import { and, desc, eq, gte, inArray, isNull, lt } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import { auth } from "../auth";
 import {
   db,
@@ -27,6 +27,10 @@ import { adminHubPasswordValid, roleAfterCoachRevoke } from "./coachRole";
 import { visibleSpecialties } from "../coach/coachSpecialties";
 import { mergeBodyMeasurements, parseBodyMeasurements } from "./bodyMeasurements";
 import { mergeRacket, parseRacket } from "./racket";
+import {
+  isCloudinaryConfigured,
+  uploadBufferToCloudinary,
+} from "../lib/cloudinaryUpload";
 
 const router = express.Router();
 router.use(express.json());
@@ -37,7 +41,23 @@ const upload = multer({
   limits: { fileSize: 8 * 1024 * 1024 },
 });
 
+/** Coach ↔ student chat attachments (images + short videos). */
+const chatUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 80 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const mime = String(file.mimetype || "").toLowerCase();
+    const name = String(file.originalname || "").toLowerCase();
+    const ok =
+      mime.startsWith("image/") ||
+      mime.startsWith("video/") ||
+      /\.(jpe?g|png|webp|gif|heic|mp4|mov|m4v|webm)$/i.test(name);
+    cb(null, ok);
+  },
+});
+
 const PROFILE_UPLOAD_ROOT = path.join(process.cwd(), "uploads", "profile");
+const CHAT_UPLOAD_ROOT = path.join(process.cwd(), "uploads", "chat");
 const ADMIN_HUB_GATE_PASSWORD = process.env.ADMIN_HUB_GATE_PASSWORD || "xevodev";
 
 type CoachStudentRole = "coach" | "student" | "none";
@@ -397,6 +417,25 @@ router.get("/users/:userId/public", async (req, res) => {
               normalizeCoachStudentRole(profile.coachStudentRole),
               profile.coachSpecialties
             ),
+            coachExperienceKey:
+              typeof (profile as { coachExperienceKey?: unknown }).coachExperienceKey ===
+              "string"
+                ? ((profile as { coachExperienceKey: string }).coachExperienceKey.trim() ||
+                    null)
+                : null,
+            coachCertifications: Array.isArray(
+              (profile as { coachCertifications?: unknown }).coachCertifications
+            )
+              ? ((profile as { coachCertifications: unknown[] }).coachCertifications
+                  .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+                  .map((c) => c.trim())
+                  .slice(0, 20))
+              : [],
+            coachAvailableOnline:
+              typeof (profile as { coachAvailableOnline?: unknown }).coachAvailableOnline ===
+              "boolean"
+                ? (profile as { coachAvailableOnline: boolean }).coachAvailableOnline
+                : true,
           }
         : {
             username: null,
@@ -409,6 +448,9 @@ router.get("/users/:userId/public", async (req, res) => {
             hasRanking: null,
             headline: "Player",
             coachSpecialties: [],
+            coachExperienceKey: null,
+            coachCertifications: [],
+            coachAvailableOnline: true,
           },
       totalXp: gamification?.totalXp ?? 0,
     });
@@ -1258,6 +1300,93 @@ async function ensureCoachStudentChatRow(coachStudentId: string): Promise<string
   return id;
 }
 
+let chatOnlineColumnReady: Promise<void> | null = null;
+
+/** Local/ngrok DBs may lag migrations — add the presence column once if missing. */
+function ensureChatOnlineColumn(): Promise<void> {
+  if (!chatOnlineColumnReady) {
+    chatOnlineColumnReady = db
+      .execute(
+        sql`ALTER TABLE "user_profile" ADD COLUMN IF NOT EXISTS "chatOnline" boolean NOT NULL DEFAULT true`
+      )
+      .then(() => undefined)
+      .catch((e) => {
+        chatOnlineColumnReady = null;
+        throw e;
+      });
+  }
+  return chatOnlineColumnReady;
+}
+
+async function readChatOnline(userId: string): Promise<boolean> {
+  await ensureChatOnlineColumn();
+  const row = await db
+    .select({ chatOnline: userProfile.chatOnline })
+    .from(userProfile)
+    .where(eq(userProfile.userId, userId))
+    .limit(1);
+  if (!row[0]) return true;
+  return row[0].chatOnline !== false;
+}
+
+async function writeChatOnline(userId: string, online: boolean): Promise<void> {
+  await ensureChatOnlineColumn();
+  const now = new Date();
+  await db
+    .insert(userProfile)
+    .values({
+      userId,
+      chatOnline: online,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: userProfile.userId,
+      set: {
+        chatOnline: online,
+        updatedAt: now,
+      },
+    });
+}
+
+function chatMediaTypeFromUpload(file: {
+  mimetype?: string;
+  originalname?: string;
+}): "image" | "video" {
+  const mime = String(file.mimetype || "").toLowerCase();
+  const name = String(file.originalname || "").toLowerCase();
+  if (mime.startsWith("video/") || /\.(mp4|mov|m4v|webm)$/i.test(name)) return "video";
+  return "image";
+}
+
+function isAllowedChatMediaUrl(url: string): boolean {
+  if (url.startsWith("/uploads/chat/")) return true;
+  if (/^https:\/\//i.test(url)) return true;
+  return false;
+}
+
+function serializeChatMessage(row: {
+  id: string;
+  chatId: string;
+  senderUserId: string;
+  kind: string;
+  body: string;
+  metadata: Record<string, unknown> | null;
+  createdAt: Date | string;
+}) {
+  const createdAt =
+    row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt);
+  return {
+    id: row.id,
+    chatId: row.chatId,
+    senderUserId: row.senderUserId,
+    kind: row.kind,
+    body: row.body,
+    metadata: row.metadata ?? null,
+    createdAt,
+  };
+}
+
 /** Private coach ↔ student messages (one chat per `coach_student` row). */
 router.get("/coach-student-chat/:peerUserId/messages", async (req, res) => {
   try {
@@ -1280,13 +1409,97 @@ router.get("/coach-student-chat/:peerUserId/messages", async (req, res) => {
       .orderBy(desc(coachStudentChatMessage.createdAt))
       .limit(200);
 
-    const chronological = [...rows].reverse();
-    return res.json({ chatId, messages: chronological });
+    const chronological = [...rows].reverse().map((row) => serializeChatMessage(row));
+    const [peerOnline, myOnline] = await Promise.all([
+      readChatOnline(peerUserId),
+      readChatOnline(requesterId),
+    ]);
+    return res.json({
+      chatId,
+      messages: chronological,
+      peerOnline,
+      myOnline,
+    });
   } catch (e: any) {
     console.error("[Profile] coach-student-chat GET error", e);
     return res.status(500).json({ error: "Failed to load messages" });
   }
 });
+
+/** Set the requester's chat presence (shown to linked peers). */
+router.post("/coach-student-chat/presence", async (req, res) => {
+  try {
+    const requesterId = await resolveUserId(req);
+    if (!requesterId) return res.status(401).json({ error: "Unauthorized" });
+
+    const raw = (req.body as { online?: unknown })?.online;
+    if (typeof raw !== "boolean") {
+      return res.status(400).json({ error: "online must be a boolean" });
+    }
+
+    await writeChatOnline(requesterId, raw);
+    return res.json({ ok: true, online: raw });
+  } catch (e: any) {
+    console.error("[Profile] coach-student-chat presence error", e);
+    return res.status(500).json({ error: "Failed to update presence" });
+  }
+});
+
+/** Upload an image/video for the open coach ↔ student thread. */
+router.post(
+  "/coach-student-chat/:peerUserId/media",
+  chatUpload.single("file"),
+  async (req, res) => {
+    try {
+      const requesterId = await resolveUserId(req);
+      if (!requesterId) return res.status(401).json({ error: "Unauthorized" });
+
+      const peerUserId = String(req.params?.peerUserId || "").trim();
+      if (!peerUserId) return res.status(400).json({ error: "Missing peer user id" });
+
+      const link = await coachStudentLinkForPeer(requesterId, peerUserId);
+      if (!link) {
+        return res.status(403).json({ error: "No coach-student link with this user" });
+      }
+
+      const file = req.file;
+      if (!file?.buffer?.length) {
+        return res.status(400).json({ error: "No media file" });
+      }
+
+      const mediaType = chatMediaTypeFromUpload(file);
+      const ext =
+        path.extname(file.originalname || "") ||
+        (mediaType === "video" ? ".mp4" : ".jpg");
+      const fileName = `${requesterId}-${randomUUID()}${ext}`;
+
+      if (!fs.existsSync(CHAT_UPLOAD_ROOT)) {
+        fs.mkdirSync(CHAT_UPLOAD_ROOT, { recursive: true });
+      }
+      const absPath = path.join(CHAT_UPLOAD_ROOT, fileName);
+      await fs.promises.writeFile(absPath, file.buffer);
+      let url = `/uploads/chat/${fileName}`;
+
+      if (isCloudinaryConfigured()) {
+        try {
+          url = await uploadBufferToCloudinary(file.buffer, {
+            folder: "xevo/chat",
+            publicId: path.parse(fileName).name,
+            resourceType: mediaType,
+            filenameHint: fileName,
+          });
+        } catch (e) {
+          console.warn("[Profile] chat media Cloudinary upload failed; using local URL", e);
+        }
+      }
+
+      return res.json({ ok: true, url, mediaType });
+    } catch (e: any) {
+      console.error("[Profile] coach-student-chat media error", e);
+      return res.status(500).json({ error: "Failed to upload media" });
+    }
+  }
+);
 
 router.post("/coach-student-chat/:peerUserId/messages", async (req, res) => {
   try {
@@ -1296,9 +1509,52 @@ router.post("/coach-student-chat/:peerUserId/messages", async (req, res) => {
     const peerUserId = String(req.params?.peerUserId || "").trim();
     if (!peerUserId) return res.status(400).json({ error: "Missing peer user id" });
 
-    const bodyText = String((req.body as { body?: unknown })?.body ?? "").trim();
-    if (!bodyText) return res.status(400).json({ error: "body is required" });
+    const raw = (req.body ?? {}) as {
+      body?: unknown;
+      kind?: unknown;
+      mediaUrl?: unknown;
+      mediaType?: unknown;
+      metadata?: unknown;
+    };
+    const bodyText = String(raw.body ?? "").trim();
     if (bodyText.length > 8000) return res.status(400).json({ error: "Message too long" });
+
+    const mediaUrlRaw =
+      typeof raw.mediaUrl === "string"
+        ? raw.mediaUrl.trim()
+        : raw.metadata &&
+            typeof raw.metadata === "object" &&
+            typeof (raw.metadata as { mediaUrl?: unknown }).mediaUrl === "string"
+          ? String((raw.metadata as { mediaUrl: string }).mediaUrl).trim()
+          : "";
+    const mediaTypeRaw =
+      typeof raw.mediaType === "string"
+        ? raw.mediaType.trim().toLowerCase()
+        : raw.metadata &&
+            typeof raw.metadata === "object" &&
+            typeof (raw.metadata as { mediaType?: unknown }).mediaType === "string"
+          ? String((raw.metadata as { mediaType: string }).mediaType).trim().toLowerCase()
+          : "";
+
+    if (!bodyText && !mediaUrlRaw) {
+      return res.status(400).json({ error: "body or mediaUrl is required" });
+    }
+    if (mediaUrlRaw && !isAllowedChatMediaUrl(mediaUrlRaw)) {
+      return res.status(400).json({ error: "Invalid mediaUrl" });
+    }
+
+    const mediaType =
+      mediaTypeRaw === "video" || mediaTypeRaw === "image"
+        ? mediaTypeRaw
+        : mediaUrlRaw
+          ? "image"
+          : null;
+    const kind =
+      mediaType === "video" ? "video" : mediaType === "image" ? "image" : "text";
+    const metadata =
+      mediaUrlRaw && mediaType
+        ? ({ mediaUrl: mediaUrlRaw, mediaType } as Record<string, unknown>)
+        : null;
 
     const link = await coachStudentLinkForPeer(requesterId, peerUserId);
     if (!link) {
@@ -1312,8 +1568,9 @@ router.post("/coach-student-chat/:peerUserId/messages", async (req, res) => {
       id: msgId,
       chatId,
       senderUserId: requesterId,
-      kind: "text",
-      body: bodyText,
+      kind,
+      body: bodyText || (mediaType === "video" ? "Video" : mediaType === "image" ? "Photo" : ""),
+      metadata,
       createdAt: now,
     });
     await db
@@ -1322,14 +1579,15 @@ router.post("/coach-student-chat/:peerUserId/messages", async (req, res) => {
       .where(eq(coachStudentChat.id, chatId));
 
     return res.json({
-      message: {
+      message: serializeChatMessage({
         id: msgId,
         chatId,
         senderUserId: requesterId,
-        kind: "text",
-        body: bodyText,
-        createdAt: now.toISOString(),
-      },
+        kind,
+        body: bodyText || (mediaType === "video" ? "Video" : mediaType === "image" ? "Photo" : ""),
+        metadata,
+        createdAt: now,
+      }),
     });
   } catch (e: any) {
     console.error("[Profile] coach-student-chat POST error", e);
