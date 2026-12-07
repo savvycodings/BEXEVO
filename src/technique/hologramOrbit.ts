@@ -109,14 +109,14 @@ export function mediapipeFramesToOrbit(
 /**
  * Fill short detection dropouts so scrubbing does not blank for a few frames.
  * Large holes (typical on the holographic back) are left empty — inventing a back pose
- * from two front samples would lie. Max gap filled: 8 frames.
+ * from two front samples would lie. Max gap filled: 12 frames.
  */
 export function densifyOrbitFrames(frames: HologramOrbitFrame[]): HologramOrbitFrame[] {
   if (frames.length < 2) return frames
   const sorted = [...frames].sort((a, b) => a.frame - b.frame)
   const byFrame = new Map<number, HologramKeypoints>()
   for (const row of sorted) byFrame.set(row.frame, row.keypoints)
-  const maxFill = 8
+  const maxFill = 12
   for (let i = 0; i < sorted.length - 1; i++) {
     const a = sorted[i]!
     const b = sorted[i + 1]!
