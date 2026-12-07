@@ -355,6 +355,8 @@ type PoseFrameWithOptionalRacket = {
   landmarks: FrameLandmarks
   /** 3D world landmarks (meters, hip-centered) when the analyzer returned them. */
   world?: Record<string, { x: number; y: number; z: number }>
+  /** Fused image-z / world-z depth prior for Smart 3D (no SAM / HF). */
+  depth_prior?: Record<string, { z: number; source?: string }>
   racket_bbox?: [number, number, number, number] | null
   racket_conf?: number | null
   racket_hand?: 'left' | 'right' | null
@@ -687,6 +689,9 @@ export function enrichPoseDataWithRacket(
       landmarks,
       // 3D world landmarks from the analyzer, kept for the pose-correction video.
       ...(r.world && typeof r.world === 'object' ? { world: r.world as Record<string, { x: number; y: number; z: number }> } : {}),
+      ...(r.depth_prior && typeof r.depth_prior === 'object'
+        ? { depth_prior: r.depth_prior as Record<string, { z: number; source?: string }> }
+        : {}),
       ...(racket_bbox
         ? {
             racket_bbox,
@@ -2479,9 +2484,8 @@ router.get('/analysis/:id/joints', async (req, res) => {
 })
 
 /**
- * Smart 3D Ideal Form: full MediaPipe poseSequence for the top retrieval neighbour
- * (Neon train_sample), plus that clip's resolved contact frame. Compare/Overlay use this
- * so Ideal is driven by the pro library swing, not a procedural fake.
+ * Smart 3D Ideal Form: MediaPipe poseSequence for the best-matched retrieval neighbour
+ * (prefer same stroke / lob when the user shot is a lob), plus that clip's contact frame.
  */
 router.get('/analysis/:id/smart3d-ideal-pose', async (req, res) => {
   try {
@@ -2502,10 +2506,45 @@ router.get('/analysis/:id/smart3d-ideal-pose', async (req, res) => {
             stroke_name?: string
             stroke_label?: string
             stroke_preset?: string
+            view_profile?: string | null
           }>
         }
       | undefined
-    const topNeighbor = retrievalBlock?.neighbors?.[0]
+    const neighbors = retrievalBlock?.neighbors ?? []
+    const userShot = metricsObj.user_shot as { strokePreset?: string; viewId?: string } | undefined
+    const wantedPreset = userShot?.strokePreset?.trim() || null
+    const wantedView = userShot?.viewId?.trim().toLowerCase() || null
+    const voted =
+      (metricsObj.shot_hypothesis as { stroke_label?: string; stroke_preset?: string } | undefined) ??
+      (metricsObj.retrieval as { shot_hypothesis?: { stroke_label?: string; stroke_preset?: string } } | undefined)
+        ?.shot_hypothesis
+    const votedLabel = String(voted?.stroke_label ?? voted?.stroke_preset ?? wantedPreset ?? '').toLowerCase()
+    const userIsLob = /lob/.test(votedLabel) || /lob/.test(String(wantedPreset ?? '').toLowerCase())
+
+    const neighborText = (n: {
+      stroke_name?: string
+      stroke_label?: string
+      stroke_preset?: string
+    }) =>
+      `${n.stroke_label ?? ''} ${n.stroke_name ?? ''} ${n.stroke_preset ?? ''}`.toLowerCase()
+
+    // Prefer same preset+view, then same preset, then same-family lob, then any pose.
+    const topNeighbor =
+      neighbors.find((n) => {
+        if (!n.train_sample_id) return false
+        if (wantedPreset && n.stroke_preset !== wantedPreset) return false
+        if (wantedView && String(n.view_profile ?? '').trim().toLowerCase() !== wantedView) return false
+        return true
+      }) ??
+      neighbors.find((n) => {
+        if (!n.train_sample_id) return false
+        if (wantedPreset && n.stroke_preset !== wantedPreset) return false
+        return true
+      }) ??
+      (userIsLob
+        ? neighbors.find((n) => n.train_sample_id && /lob/.test(neighborText(n)))
+        : undefined) ??
+      neighbors.find((n) => Boolean(n.train_sample_id))
     if (!topNeighbor?.train_sample_id) {
       return res.status(404).json({ error: 'No pro-library neighbour for this analysis' })
     }
