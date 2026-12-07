@@ -14,7 +14,13 @@ import path from "path";
 import { randomUUID } from "crypto";
 import { fromNodeHeaders } from "better-auth/node";
 import { auth } from "../auth";
-import { db, trainSample, trainVideo, trainVideoViewProfile } from "../db";
+import {
+  db,
+  techniqueAnalysis,
+  trainSample,
+  trainVideo,
+  trainVideoViewProfile,
+} from "../db";
 import {
   trainCategoryEnum,
   trainSkillLevelEnum,
@@ -25,6 +31,8 @@ import { eq } from "drizzle-orm";
 import {
   runTrainEmbeddingBackfill,
   indexTrainSampleEmbeddingIfReady,
+  getTrainSamplePoseSequence,
+  getTrainSampleImpactMeta,
 } from "../technique/trainRetrieval";
 import { POSE_EMBEDDING_SPEC_VERSION } from "../technique/poseEmbedding";
 import falLoraRouter from "./falLoraRouter";
@@ -893,6 +901,350 @@ router.get("/sample/:id", async (req, res) => {
   } catch (e: any) {
     console.error("[Train] Sample fetch error:", e);
     return res.status(500).json({ error: "Failed to fetch sample" });
+  }
+});
+
+type LabShotOut = {
+  sampleId: string;
+  strokePreset: string;
+  label: string;
+  category: string;
+  viewProfile: string;
+  skillLevel: string;
+  poseFrameCount: number;
+  updatedAt: string | null;
+  /** pro = train library (often image-only today). world_ref = TEMP analysis with world landmarks. */
+  source: "pro" | "world_ref";
+  hasWorld: boolean;
+};
+
+/** Avoid React Native "[object Object]" chips when shot metadata is nested. */
+function labPlainText(value: unknown, fallback = ""): string {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (value && typeof value === "object") {
+    const o = value as Record<string, unknown>;
+    for (const key of ["en", "label", "name", "shotLabel", "strokePreset"]) {
+      const v = o[key];
+      if (typeof v === "string" && v.trim()) return v.trim();
+    }
+  }
+  return fallback;
+}
+
+function labNormalizePoseFrames(
+  seq: unknown[]
+): Array<{
+  frame: number;
+  landmarks: Record<string, unknown>;
+  world?: Record<string, unknown>;
+}> {
+  return seq
+    .map((row) => {
+      const raw = row as {
+        frame?: number;
+        frame_idx?: number;
+        landmarks?: Record<string, unknown>;
+        world?: Record<string, unknown>;
+      };
+      const frame =
+        typeof raw.frame_idx === "number"
+          ? raw.frame_idx
+          : typeof raw.frame === "number"
+            ? raw.frame
+            : NaN;
+      const landmarks = raw.landmarks;
+      if (!Number.isFinite(frame) || !landmarks || typeof landmarks !== "object") return null;
+      const world = raw.world;
+      return {
+        frame,
+        landmarks,
+        ...(world && typeof world === "object" ? { world } : {}),
+      };
+    })
+    .filter(Boolean) as Array<{
+    frame: number;
+    landmarks: Record<string, unknown>;
+    world?: Record<string, unknown>;
+  }>;
+}
+
+/**
+ * TEMP Smart3D skeleton lab: pro-library shots + world-landmark analysis refs
+ * (auth only — Activities TEMP lab, not admin secret / not production UI).
+ */
+router.get("/lab/skeleton-shots", async (req, res) => {
+  try {
+    const userId = await resolveUserId(req);
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const rows = await db
+      .select({
+        sampleId: trainSample.id,
+        status: trainSample.status,
+        frameCount: trainSample.frameCount,
+        updatedAt: trainSample.updatedAt,
+        category: trainVideo.category,
+        strokePreset: trainVideo.strokePreset,
+        skillLevel: trainVideo.skillLevel,
+        strokeName: trainVideo.strokeName,
+        strokeLabel: trainVideo.strokeLabel,
+        viewProfile: trainVideoViewProfile.viewProfile,
+      })
+      .from(trainSample)
+      .innerJoin(trainVideo, eq(trainSample.trainVideoId, trainVideo.id))
+      .innerJoin(
+        trainVideoViewProfile,
+        eq(trainVideo.id, trainVideoViewProfile.trainVideoId)
+      );
+
+    const viewRank = (v: string) =>
+      v === "front" ? 0 : v === "side_right" || v === "side_left" ? 1 : 2;
+
+    const bestByPreset = new Map<string, LabShotOut & { _rank: number; _updated: string }>();
+    for (const r of rows) {
+      if (r.status !== "completed") continue;
+      const frames = Number(r.frameCount ?? 0);
+      if (!(frames > 0)) continue;
+      const strokePreset = String(r.strokePreset ?? "").trim();
+      if (!strokePreset) continue;
+      const label =
+        adminStrokeLabelKey(r.strokeLabel, r.strokeName) ||
+        strokePreset.replace(/_/g, " ");
+      const updatedAt = r.updatedAt?.toISOString?.() ?? null;
+      const candidate: LabShotOut & { _rank: number; _updated: string } = {
+        sampleId: r.sampleId,
+        strokePreset,
+        label,
+        category: r.category,
+        viewProfile: r.viewProfile,
+        skillLevel: r.skillLevel,
+        poseFrameCount: frames,
+        updatedAt,
+        source: "pro",
+        // Pro library rows are image-only until re-extract; avoid scanning huge JSON here.
+        hasWorld: false,
+        _rank: viewRank(String(r.viewProfile ?? "")),
+        _updated: String(updatedAt ?? ""),
+      };
+      const prev = bestByPreset.get(strokePreset);
+      if (
+        !prev ||
+        candidate._rank < prev._rank ||
+        (candidate._rank === prev._rank && candidate._updated.localeCompare(prev._updated) > 0)
+      ) {
+        bestByPreset.set(strokePreset, candidate);
+      }
+    }
+
+    const proShots = Array.from(bestByPreset.values())
+      .map(({ _rank: _r, _updated: _u, ...shot }) => shot)
+      .sort((a, b) => a.label.localeCompare(b.label));
+
+    // TEMP only: analyses that already have MediaPipe world landmarks so the lab
+    // can validate stick+model quality before Pro library re-extract is possible.
+    const analysisRows = await db
+      .select({
+        id: techniqueAnalysis.id,
+        metrics: techniqueAnalysis.metrics,
+        createdAt: techniqueAnalysis.createdAt,
+        status: techniqueAnalysis.status,
+      })
+      .from(techniqueAnalysis)
+      .where(eq(techniqueAnalysis.userId, userId));
+
+    const worldRefs: LabShotOut[] = [];
+    const bestWorldByPreset = new Map<string, LabShotOut & { _updated: string }>();
+    for (const row of analysisRows) {
+      if (row.status !== "completed") continue;
+      const metrics = (row.metrics ?? {}) as Record<string, unknown>;
+      const poseData = metrics.pose_data;
+      if (!Array.isArray(poseData) || poseData.length < 8) continue;
+      let withWorld = 0;
+      for (const f of poseData) {
+        const w = (f as { world?: unknown })?.world;
+        if (w && typeof w === "object" && Object.keys(w as object).length >= 8) withWorld++;
+      }
+      if (withWorld / poseData.length < 0.5) continue;
+
+      const userShot = (metrics.user_shot ?? {}) as Record<string, unknown>;
+      const strokePreset = labPlainText(userShot.strokePreset, "unknown") || "unknown";
+      const labelRaw =
+        labPlainText(userShot.shotLabel, "") ||
+        labPlainText(userShot.strokePreset, "") ||
+        strokePreset;
+      const label = `YOUR · ${labelRaw}`;
+      const viewProfile = labPlainText(userShot.viewId, "unknown");
+      const updatedAt = row.createdAt?.toISOString?.() ?? null;
+      const candidate: LabShotOut & { _updated: string } = {
+        sampleId: `analysis_${row.id}`,
+        strokePreset,
+        label,
+        category: labPlainText(userShot.category, "lab"),
+        viewProfile,
+        skillLevel: labPlainText(userShot.skillLevel, ""),
+        poseFrameCount: poseData.length,
+        updatedAt,
+        source: "world_ref",
+        hasWorld: true,
+        _updated: String(updatedAt ?? ""),
+      };
+      const prev = bestWorldByPreset.get(strokePreset);
+      if (!prev || candidate._updated.localeCompare(prev._updated) > 0) {
+        bestWorldByPreset.set(strokePreset, candidate);
+      }
+    }
+    worldRefs.push(
+      ...Array.from(bestWorldByPreset.values())
+        .map(({ _updated: _u, ...shot }) => shot)
+        .sort((a, b) => a.label.localeCompare(b.label))
+    );
+
+    // World refs first so the TEMP lab opens on usable 3D pose when available.
+    const shots = [...worldRefs, ...proShots];
+    return res.json({ shots });
+  } catch (e: unknown) {
+    const msg = trainRouteDbError(e, "Failed to list skeleton lab shots");
+    console.error("[Train] lab/skeleton-shots error:", msg, e);
+    return res.status(500).json({ error: msg });
+  }
+});
+
+/** TEMP Smart3D skeleton lab: pose frames for one pro sample or analysis: world ref. */
+router.get("/lab/skeleton-shots/:sampleId/pose", async (req, res) => {
+  try {
+    const userId = await resolveUserId(req);
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+    const { sampleId } = req.params;
+    if (!sampleId) return res.status(400).json({ error: "Missing sample id" });
+
+    if (sampleId.startsWith("analysis_") || sampleId.startsWith("analysis:")) {
+      const analysisId = sampleId.startsWith("analysis_")
+        ? sampleId.slice("analysis_".length)
+        : sampleId.slice("analysis:".length);
+      const row = await db.query.techniqueAnalysis.findFirst({
+        where: (ta, { and, eq: _eq }) =>
+          and(_eq(ta.id, analysisId), _eq(ta.userId, userId)),
+      });
+      if (!row) return res.status(404).json({ error: "Analysis not found" });
+      const metrics = (row.metrics ?? {}) as Record<string, unknown>;
+      const poseData = metrics.pose_data;
+      if (!Array.isArray(poseData) || !poseData.length) {
+        return res.status(404).json({ error: "Pose sequence is empty" });
+      }
+      const frames = labNormalizePoseFrames(poseData);
+      if (!frames.length) {
+        return res.status(404).json({ error: "Pose frames could not be normalized" });
+      }
+      const userShot = (metrics.user_shot ?? {}) as Record<string, unknown>;
+      const strokePreset = labPlainText(userShot.strokePreset, "") || null;
+      const label =
+        labPlainText(userShot.shotLabel, "") ||
+        strokePreset ||
+        "world ref";
+      const impactFrame =
+        typeof userShot.impact_frame === "number"
+          ? userShot.impact_frame
+          : typeof metrics.impact_frame === "number"
+            ? (metrics.impact_frame as number)
+            : null;
+      const frameNums = frames.map((f) => f.frame);
+      const startFrame = Math.min(...frameNums);
+      const endFrame = Math.max(...frameNums);
+      const worldFrames = frames.filter((f) => f.world && Object.keys(f.world).length >= 8).length;
+      return res.json({
+        sampleId,
+        source: "world_ref",
+        strokePreset,
+        strokeLabel: label,
+        category: userShot.category ?? null,
+        viewProfile: userShot.viewId ?? null,
+        impactFrame,
+        totalFrames: frames.length,
+        fps: 30,
+        hasWorld: worldFrames / frames.length >= 0.5,
+        stroke: {
+          startFrame,
+          contactFrame: impactFrame,
+          endFrame,
+          contactAt:
+            endFrame > startFrame && impactFrame != null
+              ? Math.max(0.05, Math.min(0.95, (impactFrame - startFrame) / (endFrame - startFrame)))
+              : 0.65,
+        },
+        frames,
+      });
+    }
+
+    const seq = await getTrainSamplePoseSequence(sampleId);
+    const meta = await getTrainSampleImpactMeta(sampleId);
+    if (!seq?.length) {
+      return res.status(404).json({ error: "Pose sequence is empty" });
+    }
+
+    const frames = labNormalizePoseFrames(seq as unknown[]);
+
+    if (!frames.length) {
+      return res.status(404).json({ error: "Pose frames could not be normalized" });
+    }
+
+    const video = await db
+      .select({
+        strokePreset: trainVideo.strokePreset,
+        strokeName: trainVideo.strokeName,
+        strokeLabel: trainVideo.strokeLabel,
+        category: trainVideo.category,
+        viewProfile: trainVideoViewProfile.viewProfile,
+      })
+      .from(trainSample)
+      .innerJoin(trainVideo, eq(trainSample.trainVideoId, trainVideo.id))
+      .innerJoin(
+        trainVideoViewProfile,
+        eq(trainVideo.id, trainVideoViewProfile.trainVideoId)
+      )
+      .where(eq(trainSample.id, sampleId))
+      .limit(1);
+
+    const info = video[0];
+    const label =
+      (info ? adminStrokeLabelKey(info.strokeLabel, info.strokeName) : null) ||
+      info?.strokePreset ||
+      "pro shot";
+
+    const frameNums = frames.map((f) => f.frame);
+    const startFrame = Math.min(...frameNums);
+    const endFrame = Math.max(...frameNums);
+    const impactFrame = meta?.impactFrame ?? null;
+    const totalFrames = meta?.totalFrames ?? meta?.frameCount ?? frames.length;
+    const fps = 30;
+    const worldFrames = frames.filter((f) => f.world && Object.keys(f.world).length >= 8).length;
+
+    return res.json({
+      sampleId,
+      source: "pro",
+      strokePreset: info?.strokePreset ?? null,
+      strokeLabel: label,
+      category: info?.category ?? null,
+      viewProfile: info?.viewProfile ?? null,
+      impactFrame,
+      totalFrames,
+      fps,
+      hasWorld: worldFrames / frames.length >= 0.5,
+      stroke: {
+        startFrame,
+        contactFrame: impactFrame,
+        endFrame,
+        contactAt:
+          endFrame > startFrame && impactFrame != null
+            ? Math.max(0.05, Math.min(0.95, (impactFrame - startFrame) / (endFrame - startFrame)))
+            : 0.65,
+      },
+      frames,
+    });
+  } catch (e: unknown) {
+    const msg = trainRouteDbError(e, "Failed to load skeleton lab pose");
+    console.error("[Train] lab/skeleton-shots/:id/pose error:", msg, e);
+    return res.status(500).json({ error: msg });
   }
 });
 

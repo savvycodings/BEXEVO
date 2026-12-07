@@ -37,7 +37,8 @@ const VIS_MIN = 0.35
  */
 const PART_ZOOM: Record<HologramPartId, number> = {
   head: 4.2,
-  shoulder: 3.8,
+  // Soft enough to keep the racket-side shoulder + upper arm in frame (was 3.8).
+  shoulder: 2.7,
   elbow: 4.8,
   wrist: 5.2,
   torso: 3.2,
@@ -51,8 +52,9 @@ function partLandmarkNames(part: HologramPartId, side: 'LEFT' | 'RIGHT'): string
   switch (part) {
     case 'head':
       return ['NOSE', 'LEFT_EYE', 'RIGHT_EYE', 'LEFT_EAR', 'RIGHT_EAR']
+    // Match shoulder-angle landmarks (elbow–shoulder–hip) on the racket side only.
     case 'shoulder':
-      return ['LEFT_SHOULDER', 'RIGHT_SHOULDER', `${side}_ELBOW`]
+      return [`${side}_SHOULDER`, `${side}_ELBOW`, `${side}_HIP`]
     case 'elbow':
       return [`${side}_SHOULDER`, `${side}_ELBOW`, `${side}_WRIST`]
     case 'wrist':
@@ -116,8 +118,12 @@ export function partCenter(
   switch (part) {
     case 'head':
       return point(L('NOSE')) ?? mid(L('LEFT_EYE'), L('RIGHT_EYE')) ?? mid(L('LEFT_EAR'), L('RIGHT_EAR'))
+    // Frame the racket-side shoulder (not the mid-chest between both shoulders).
     case 'shoulder':
-      return mid(L('LEFT_SHOULDER'), L('RIGHT_SHOULDER'))
+      return (
+        point(L(`${side}_SHOULDER`)) ??
+        mid(L('LEFT_SHOULDER'), L('RIGHT_SHOULDER'))
+      )
     case 'elbow':
       return side === 'LEFT' ? point(L('LEFT_ELBOW')) : point(L('RIGHT_ELBOW'))
     case 'wrist':
