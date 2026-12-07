@@ -413,6 +413,10 @@ router.get("/users/:userId/public", async (req, res) => {
             rankingValue: profile.rankingValue ?? null,
             hasRanking: profile.hasRanking ?? null,
             headline: playerHeadline(profile),
+            about:
+              typeof (profile as { about?: unknown }).about === "string"
+                ? ((profile as { about: string }).about.trim() || null)
+                : null,
             coachSpecialties: visibleSpecialties(
               normalizeCoachStudentRole(profile.coachStudentRole),
               profile.coachSpecialties
@@ -447,6 +451,7 @@ router.get("/users/:userId/public", async (req, res) => {
             rankingValue: null,
             hasRanking: null,
             headline: "Player",
+            about: null,
             coachSpecialties: [],
             coachExperienceKey: null,
             coachCertifications: [],
@@ -696,6 +701,19 @@ router.post("/basic", async (req, res) => {
         typeof raw === "string" && raw.includes("@") ? raw.trim().slice(0, 320) : null;
     }
 
+    const includeAbout = Object.prototype.hasOwnProperty.call(body, "about");
+    let about: string | null;
+    if (includeAbout) {
+      const raw = body.about;
+      about =
+        typeof raw === "string" && raw.trim().length > 0 ? raw.trim().slice(0, 280) : null;
+    } else {
+      about =
+        typeof (existingProfile as { about?: unknown } | null | undefined)?.about === "string"
+          ? ((existingProfile as { about: string }).about ?? null)
+          : null;
+    }
+
     const now = new Date();
 
     await db
@@ -709,6 +727,7 @@ router.post("/basic", async (req, res) => {
         birthDate,
         heightCm,
         weightKg,
+        about,
         createdAt: now,
         updatedAt: now,
       })
@@ -722,6 +741,7 @@ router.post("/basic", async (req, res) => {
           birthDate,
           heightCm,
           weightKg,
+          about,
           updatedAt: now,
         },
       });

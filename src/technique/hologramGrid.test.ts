@@ -25,6 +25,15 @@ test('partCenter uses MediaPipe landmarks for torso and racket side', () => {
   assert.equal(partCenter(landmarks, 'head', 'RIGHT'), null)
 })
 
+test('partCenter frames the racket-side shoulder, not the mid-chest', () => {
+  const landmarks = {
+    LEFT_SHOULDER: { x: 0.35, y: 0.32, visibility: 0.9 },
+    RIGHT_SHOULDER: { x: 0.65, y: 0.3, visibility: 0.9 },
+  }
+  assert.deepEqual(partCenter(landmarks, 'shoulder', 'RIGHT'), { x: 0.65, y: 0.3 })
+  assert.deepEqual(partCenter(landmarks, 'shoulder', 'LEFT'), { x: 0.35, y: 0.32 })
+})
+
 test('buildHologramGrid and sliceHologramGrid round-trip cell 0', async () => {
   const source = await sharp({
     create: { width: 900, height: 1200, channels: 3, background: { r: 10, g: 20, b: 30 } },

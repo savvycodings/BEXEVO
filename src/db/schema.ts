@@ -318,6 +318,8 @@ export const userProfile = pgTable("user_profile", {
   coachCertifications: text("coachCertifications").array().notNull().default([]),
   /** Whether the coach offers online sessions. */
   coachAvailableOnline: boolean("coachAvailableOnline").notNull().default(true),
+  /** Short public bio for players (and coaches); not the coach section tiles. */
+  about: text("about"),
   createdAt: timestamp("createdAt").notNull().defaultNow(),
   updatedAt: timestamp("updatedAt").notNull().defaultNow(),
 });

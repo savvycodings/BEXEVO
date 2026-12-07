@@ -5772,8 +5772,18 @@ router.post('/hologram', async (req, res) => {
     const racketSideRaw = String(
       (metrics as { stroke_side?: { dominant_hand?: string } })?.stroke_side?.dominant_hand ?? ''
     ).toLowerCase()
-    const racketSide =
+    let racketSide: 'LEFT' | 'RIGHT' | null =
       racketSideRaw === 'left' ? 'LEFT' : racketSideRaw === 'right' ? 'RIGHT' : null
+    // Prefer stroke_side; if missing, use the profile hand so racket-arm cells do not flip to the free arm.
+    if (!racketSide) {
+      const profileRow = await db.query.userProfile.findFirst({
+        where: (up, { eq: _eq }) => _eq(up.userId, userId),
+        columns: { dominantHand: true },
+      })
+      const profileHand = profileTextToDominantHand(profileRow?.dominantHand ?? null)
+      if (profileHand === 'left-handed') racketSide = 'LEFT'
+      else if (profileHand === 'right-handed') racketSide = 'RIGHT'
+    }
     void generateHologram({
       analysisId,
       videoPath,
