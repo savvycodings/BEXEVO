@@ -276,10 +276,15 @@ export async function loadSharedProHologram(id: string): Promise<HologramResult 
   if (row.image !== expectedImage) return null
   const imageDisk = proStoredFile(row.image)
   const frameDisk = proStoredFile(row.frameImage)
-  if (!imageDisk || !frameDisk || !fs.existsSync(imageDisk) || !fs.existsSync(frameDisk)) return null
+  const localStill =
+    Boolean(imageDisk && frameDisk && fs.existsSync(imageDisk) && fs.existsSync(frameDisk))
   const orbitDisk = row.orbitVideo ? proStoredFile(row.orbitVideo) : null
-  const orbitReady = Boolean(orbitDisk && fs.existsSync(orbitDisk))
-  const parts = loadSharedProParts(id)
+  const localOrbit = Boolean(orbitDisk && fs.existsSync(orbitDisk))
+  // Finished shared Ideal Form in DB — reuse public paths even when this machine has no
+  // pro-library volume (local-auth laptop). Client loads bytes from Railway / volume host.
+  if (!localStill && !row.orbitVideo) return null
+  const parts = localStill ? loadSharedProParts(id) : null
+  const orbitReady = localOrbit || Boolean(row.orbitVideo)
   return {
     image: row.image,
     frameImage: row.frameImage,
