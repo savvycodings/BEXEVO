@@ -100,6 +100,7 @@ import {
   type Landmarks as JointLandmarks,
 } from './jointMetrics'
 import {
+  ensureHologramPartsAligned,
   generateHologram,
   generateHologramFromStill,
   hologramStoredFile,
@@ -5338,6 +5339,7 @@ function hologramStatusBody(analysisId: string, metrics: Record<string, unknown>
     frame: cached?.frame ?? null,
     keypoints: cached?.keypoints ?? null,
     parts: cached?.parts ?? null,
+    partsVersion: cached?.partsVersion ?? null,
     gridImage: cached?.gridImage ?? null,
     orbitStatus: orbitStatusOf(metrics),
     orbitVideo: cached?.orbitVideo ?? null,
@@ -5672,8 +5674,23 @@ router.get('/analysis/:id/hologram', async (req, res) => {
     })
     if (!analysis) return res.status(404).json({ error: 'Analysis not found' })
     const metrics = (analysis.metrics ?? {}) as Record<string, unknown>
-    const cached = parseCachedHologram(metrics.hologram)
+    let cached = parseCachedHologram(metrics.hologram)
     if (cached) await healOrbitFromDisk(analysis.id, cached, metrics)
+    // Re-crop body-part tiles from the full hologram when Nano Banana swapped racket/feet/etc.
+    cached = parseCachedHologram(metrics.hologram)
+    if (cached?.parts && (cached.partsVersion ?? 0) < 7) {
+      const shot = metrics.user_shot as { racketHand?: string; racket_hand?: string } | undefined
+      const hand = (shot?.racketHand ?? shot?.racket_hand ?? '').toString().toLowerCase()
+      const racketSide = hand.startsWith('l') ? 'LEFT' : hand.startsWith('r') ? 'RIGHT' : null
+      const aligned = await ensureHologramPartsAligned(cached, {
+        analysisId: analysis.id,
+        racketSide,
+      })
+      if (aligned) {
+        await writeHologramState(analysis.id, { hologram: aligned })
+        metrics.hologram = aligned
+      }
+    }
     await ensureProHologram(analysis.id, metrics, analysis.status)
     const body = hologramStatusBody(analysis.id, metrics)
     if (body.orbitVideo || body.status === 'running' || body.orbitStatus === 'running') {

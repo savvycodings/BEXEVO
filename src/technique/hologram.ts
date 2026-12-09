@@ -11,8 +11,10 @@ import { isCloudinaryConfigured, uploadBufferToCloudinary } from '../lib/cloudin
 import { comfyQueuePrompt, comfyUploadImage, comfyViewToBuffer, comfyWaitForOutputImage } from './comfyClient'
 import {
   buildHologramGrid,
+  cropPartsFromHologramKeypoints,
   hologramGridPromptSuffix,
   HOLOGRAM_PART_IDS,
+  inferHologramSide,
   sliceHologramGrid,
   type HologramPartId,
 } from './hologramGrid'
@@ -169,6 +171,9 @@ export type HologramKeypoints = Record<string, HologramKeypoint>
 /** One MediaPipe frame of the orbit clip, in that frame's own 0..1 image space. */
 export type HologramOrbitFrame = { frame: number; keypoints: HologramKeypoints }
 
+/** Bumped when part close-ups are re-cropped from the full-body hologram (not board cells). */
+export const HOLOGRAM_PARTS_VERSION = 7
+
 export type HologramResult = {
   image: string
   frameImage: string
@@ -177,10 +182,13 @@ export type HologramResult = {
   /** Contact skeleton from the render's SDPose pass; same framing as `image`. */
   keypoints: HologramKeypoints | null
   /**
-   * Close-up hologram cells from the Nano Banana 3×3 board (full-body is `image`).
-   * Used when the player taps a body part in Smart 3D.
+   * Close-up hologram cells for Smart 3D body-part taps.
+   * Prefer keypoint crops from the full-body still (`partsVersion` ≥ 7) — Nano Banana
+   * board cells often swap feet/racket.
    */
   parts?: Partial<Record<HologramPartId, string>> | null
+  /** 7 = parts re-cropped from full body + keypoints (correct framing per joint). */
+  partsVersion?: number | null
   /** Optional path to the edited 3×3 board (debug / future unpacks). */
   gridImage?: string | null
   /** Seedance orbit of the still. Scrubbing it is the 3D view. */
@@ -316,6 +324,7 @@ export function parseCachedHologram(raw: unknown): HologramResult | null {
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null)
   const orbitFrames = parseStoredOrbitFrames(o.orbitFrames)
   const parts = parseStoredParts(o.parts)
+  const partsVersion = num(o.partsVersion)
   return {
     image,
     frameImage,
@@ -323,6 +332,7 @@ export function parseCachedHologram(raw: unknown): HologramResult | null {
     frame: num(o.frame),
     keypoints: parseStoredKeypoints(o.keypoints),
     ...(parts ? { parts } : {}),
+    ...(partsVersion != null ? { partsVersion } : {}),
     ...(typeof o.gridImage === 'string' && o.gridImage.trim() ? { gridImage: o.gridImage.trim() } : {}),
     ...(typeof o.orbitVideo === 'string' && o.orbitVideo.trim() ? { orbitVideo: o.orbitVideo.trim() } : {}),
     ...(num(o.orbitDurationMs) != null ? { orbitDurationMs: num(o.orbitDurationMs) } : {}),
@@ -330,6 +340,86 @@ export function parseCachedHologram(raw: unknown): HologramResult | null {
     ...(num(o.orbitWidth) != null ? { orbitWidth: num(o.orbitWidth) } : {}),
     ...(num(o.orbitHeight) != null ? { orbitHeight: num(o.orbitHeight) } : {}),
     ...(orbitFrames?.length ? { orbitFrames } : {}),
+  }
+}
+
+function sideFromHologramKeypoints(keypoints: HologramKeypoints): 'LEFT' | 'RIGHT' {
+  const lw = keypoints.left_wrist?.score ?? 0
+  const rw = keypoints.right_wrist?.score ?? 0
+  if (lw <= 0 && rw <= 0) return 'RIGHT'
+  return lw > rw ? 'LEFT' : 'RIGHT'
+}
+
+/**
+ * Re-write Smart 3D part close-ups from the full-body hologram + keypoints.
+ * Fixes existing analyses where Nano Banana swapped racket/feet board cells.
+ * Returns null when nothing changed (already aligned, or missing image/pose).
+ */
+export async function ensureHologramPartsAligned(
+  result: HologramResult,
+  opts: { analysisId: string; racketSide?: 'LEFT' | 'RIGHT' | null }
+): Promise<HologramResult | null> {
+  if ((result.partsVersion ?? 0) >= HOLOGRAM_PARTS_VERSION && result.parts?.racket && result.parts?.feet) {
+    return null
+  }
+  const imagePath = hologramStoredFile(result.image)
+  if (!imagePath || !fs.existsSync(imagePath)) return null
+
+  let keypoints = result.keypoints
+  const fullBody = fs.readFileSync(imagePath)
+  if (!keypoints) {
+    try {
+      keypoints = await poseHologramStill(fullBody, opts.analysisId)
+    } catch (e: any) {
+      console.warn('[Technique][hologram] parts align pose failed', e?.message)
+      return null
+    }
+  }
+  if (!keypoints) return null
+
+  const side =
+    opts.racketSide === 'LEFT' || opts.racketSide === 'RIGHT'
+      ? opts.racketSide
+      : sideFromHologramKeypoints(keypoints)
+
+  let partBuffers: Partial<Record<HologramPartId, Buffer>>
+  try {
+    partBuffers = await cropPartsFromHologramKeypoints({
+      fullBody,
+      keypoints,
+      side,
+      outSize: SIZE,
+    })
+  } catch (e: any) {
+    console.warn('[Technique][hologram] parts align crop failed', e?.message)
+    return null
+  }
+  if (!Object.keys(partBuffers).length) return null
+
+  const dir = path.join(hologramUploadRoot(), opts.analysisId)
+  fs.mkdirSync(dir, { recursive: true })
+  const stamp = Date.now()
+  const publicBase = `/uploads/technique-holograms/${opts.analysisId}`
+  const parts: Partial<Record<HologramPartId, string>> = {}
+  for (const id of HOLOGRAM_PART_IDS) {
+    const buf = partBuffers[id]
+    if (!buf?.length) continue
+    const partName = `hologram-part-${id}-${stamp}.png`
+    fs.writeFileSync(path.join(dir, partName), buf)
+    parts[id] = `${publicBase}/${partName}`
+  }
+  if (!parts.racket && !parts.feet) return null
+
+  console.log('[Technique][hologram] parts aligned from full body', {
+    analysisId: opts.analysisId,
+    parts: Object.keys(parts),
+    side,
+  })
+  return {
+    ...result,
+    keypoints,
+    parts,
+    partsVersion: HOLOGRAM_PARTS_VERSION,
   }
 }
 
@@ -1012,6 +1102,37 @@ export async function generateHologram(opts: {
     })
   }
 
+  // Nano Banana often swaps board cells (e.g. racket ↔ feet). Re-crop every part from the
+  // posed full-body hologram so Smart 3D always shows the matching joint, zoomed in.
+  let partsFromKeypoints = false
+  if (keypoints) {
+    try {
+      const side =
+        opts.racketSide === 'LEFT' || opts.racketSide === 'RIGHT'
+          ? opts.racketSide
+          : landmarks
+            ? inferHologramSide(landmarks, opts.racketSide)
+            : 'RIGHT'
+      const recropped = await cropPartsFromHologramKeypoints({
+        fullBody: hologram,
+        keypoints,
+        side,
+        outSize: SIZE,
+      })
+      if (Object.keys(recropped).length) {
+        partBuffers = recropped
+        partsFromKeypoints = true
+        console.log('[Technique][hologram] parts re-cropped from full body', {
+          analysisId: opts.analysisId,
+          parts: Object.keys(partBuffers),
+          side,
+        })
+      }
+    } catch (e: any) {
+      console.warn('[Technique][hologram] part re-crop failed, keeping board cells', e?.message)
+    }
+  }
+
   const dir = path.join(HOLOGRAM_UPLOAD_ROOT, opts.analysisId)
   fs.mkdirSync(dir, { recursive: true })
   // Timestamped names so a regenerated hologram is never served from a stale image cache.
@@ -1045,6 +1166,7 @@ export async function generateHologram(opts: {
     frame: 'frame' in opts.moment ? opts.moment.frame : null,
     keypoints,
     ...(Object.keys(parts).length ? { parts } : {}),
+    ...(partsFromKeypoints ? { partsVersion: HOLOGRAM_PARTS_VERSION } : {}),
     ...(gridImage ? { gridImage } : {}),
   }
 }

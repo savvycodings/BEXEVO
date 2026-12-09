@@ -5,6 +5,8 @@ import {
   HOLOGRAM_GRID_CELL,
   HOLOGRAM_GRID_SIZE,
   buildHologramGrid,
+  cropPartsFromHologramKeypoints,
+  hologramPartFocus,
   partCenter,
   sliceHologramGrid,
 } from './hologramGrid'
@@ -20,18 +22,31 @@ test('partCenter uses MediaPipe landmarks for torso and racket side', () => {
   }
   const torso = partCenter(landmarks, 'torso', 'RIGHT')!
   assert.ok(Math.abs(torso.x - 0.5) < 0.01)
-  assert.ok(torso.y > 0.3 && torso.y < 0.55)
+  // Centred on mid-shoulders (same idea as head→nose).
+  assert.equal(torso.y, 0.3)
   assert.deepEqual(partCenter(landmarks, 'racket', 'RIGHT'), { x: 0.7, y: 0.45 })
   assert.equal(partCenter(landmarks, 'head', 'RIGHT'), null)
 })
 
-test('partCenter frames the racket-side shoulder, not the mid-chest', () => {
+test('partCenter frames the racket-side shoulder on the joint', () => {
   const landmarks = {
+    NOSE: { x: 0.5, y: 0.18, visibility: 0.9 },
     LEFT_SHOULDER: { x: 0.35, y: 0.32, visibility: 0.9 },
     RIGHT_SHOULDER: { x: 0.65, y: 0.3, visibility: 0.9 },
   }
   assert.deepEqual(partCenter(landmarks, 'shoulder', 'RIGHT'), { x: 0.65, y: 0.3 })
   assert.deepEqual(partCenter(landmarks, 'shoulder', 'LEFT'), { x: 0.35, y: 0.32 })
+})
+
+test('partCenter torso stays on shoulders even with ankle-like hips', () => {
+  const landmarks = {
+    LEFT_SHOULDER: { x: 0.4, y: 0.28, visibility: 0.9 },
+    RIGHT_SHOULDER: { x: 0.6, y: 0.28, visibility: 0.9 },
+    LEFT_HIP: { x: 0.42, y: 0.92, visibility: 0.9 },
+    RIGHT_HIP: { x: 0.58, y: 0.92, visibility: 0.9 },
+  }
+  const torso = partCenter(landmarks, 'torso', 'RIGHT')!
+  assert.equal(torso.y, 0.28)
 })
 
 test('buildHologramGrid and sliceHologramGrid round-trip cell 0', async () => {
@@ -78,4 +93,53 @@ test('buildHologramGrid and sliceHologramGrid round-trip cell 0', async () => {
   assert.equal(fullMeta.width, HOLOGRAM_GRID_CELL)
   assert.ok(sliced.parts.head)
   assert.ok(sliced.parts.torso)
+})
+
+test('hologramPartFocus aims racket at the wrist, not at the ankles', () => {
+  const keypoints = {
+    right_wrist: { x: 0.72, y: 0.42, score: 0.9 },
+    right_elbow: { x: 0.6, y: 0.4, score: 0.9 },
+    left_ankle: { x: 0.45, y: 0.9, score: 0.9 },
+    right_ankle: { x: 0.55, y: 0.9, score: 0.9 },
+    nose: { x: 0.5, y: 0.18, score: 0.9 },
+  }
+  const racket = hologramPartFocus(keypoints, 'racket', 'RIGHT')!
+  assert.deepEqual(racket, { x: 0.72, y: 0.42 })
+  const feet = hologramPartFocus(keypoints, 'feet', 'RIGHT')!
+  assert.ok(feet.y > 0.8)
+  assert.ok(Math.abs(racket.y - feet.y) > 0.3)
+})
+
+test('cropPartsFromHologramKeypoints returns each part buffer', async () => {
+  const fullBody = await sharp({
+    create: { width: 512, height: 512, channels: 3, background: { r: 40, g: 80, b: 160 } },
+  })
+    .png()
+    .toBuffer()
+  const keypoints = {
+    nose: { x: 0.5, y: 0.15, score: 0.9 },
+    left_shoulder: { x: 0.4, y: 0.3, score: 0.9 },
+    right_shoulder: { x: 0.6, y: 0.3, score: 0.9 },
+    right_elbow: { x: 0.65, y: 0.42, score: 0.9 },
+    right_wrist: { x: 0.7, y: 0.5, score: 0.9 },
+    left_hip: { x: 0.42, y: 0.55, score: 0.9 },
+    right_hip: { x: 0.58, y: 0.55, score: 0.9 },
+    left_knee: { x: 0.44, y: 0.72, score: 0.9 },
+    right_knee: { x: 0.56, y: 0.72, score: 0.9 },
+    left_ankle: { x: 0.45, y: 0.88, score: 0.9 },
+    right_ankle: { x: 0.55, y: 0.88, score: 0.9 },
+  }
+  const parts = await cropPartsFromHologramKeypoints({
+    fullBody,
+    keypoints,
+    side: 'RIGHT',
+    outSize: 256,
+  })
+  assert.ok(parts.head)
+  assert.ok(parts.racket)
+  assert.ok(parts.feet)
+  assert.ok(parts.shoulder)
+  const meta = await sharp(parts.racket!).metadata()
+  assert.equal(meta.width, 256)
+  assert.equal(meta.height, 256)
 })
