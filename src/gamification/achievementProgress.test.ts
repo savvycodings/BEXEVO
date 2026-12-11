@@ -44,6 +44,7 @@ function stats(over: Partial<UserGamificationStats> = {}): UserGamificationStats
     techniqueGain: 0,
     maxOverallScore: null,
     maxDefenceScore: null,
+    netPlayCount: 0,
     maxNetPlayScore: null,
     maxSmashScore: null,
     techniquesWith90: new Set(),
@@ -111,6 +112,9 @@ test("spec scenarios for the new achievements", () => {
   assert.ok(evaluateNewAchievements(improver).includes("technique-improver"));
 
   assert.deepEqual(progressFor("matches-10", stats({ videoCount: 3 })), { current: 3, goal: 10 });
+
+  assert.deepEqual(progressFor("netplay", stats({ netPlayCount: 0 })), { current: 0, goal: 1 });
+  assert.ok(evaluateNewAchievements(stats({ netPlayCount: 1 })).includes("netplay"));
 });
 
 test("every key has bounded progress, and earned means current >= goal", () => {
@@ -129,6 +133,7 @@ test("every key has bounded progress, and earned means current >= goal", () => {
       techniqueGain: 25,
       maxOverallScore: 99,
       maxDefenceScore: 70,
+      netPlayCount: 2,
       maxNetPlayScore: 70,
       maxSmashScore: 70,
       techniquesWith90: new Set(["a", "b", "c"]),

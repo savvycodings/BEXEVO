@@ -323,12 +323,19 @@ export async function claimAchievement(
   const key = achievementKey.trim();
   if (!key) return { ok: false, error: "Missing achievement key" };
 
-  await refreshGamification(userId);
-
-  const row = await db.query.userAchievement.findFirst({
+  let row = await db.query.userAchievement.findFirst({
     where: (a, { and: _and, eq: _eq }) =>
       _and(_eq(a.userId, userId), _eq(a.achievementKey, key)),
   });
+
+  // Only run the expensive unlock pass when the row is missing (stale client).
+  if (!row) {
+    await refreshGamification(userId);
+    row = await db.query.userAchievement.findFirst({
+      where: (a, { and: _and, eq: _eq }) =>
+        _and(_eq(a.userId, userId), _eq(a.achievementKey, key)),
+    });
+  }
 
   if (!row) return { ok: false, error: "Achievement not earned yet" };
   if (row.claimedAt) return { ok: false, error: "Achievement already claimed" };

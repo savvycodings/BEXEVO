@@ -54,6 +54,8 @@ export function progressFor(key: AchievementKey, s: UserGamificationStats): Achi
       return threshold(s.maxOverallScore, 95);
     case "above-60-defence":
       return threshold(s.maxDefenceScore, 60);
+    case "netplay":
+      return count(s.netPlayCount, 1);
     case "net-play-60":
       return threshold(s.maxNetPlayScore, 60);
     case "smash-60":

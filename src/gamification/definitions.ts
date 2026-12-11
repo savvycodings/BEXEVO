@@ -34,6 +34,8 @@ export const ACHIEVEMENT_KEYS = [
 
   "above-90",
 
+  "netplay",
+
   "net-play-60",
 
   "smash-60",

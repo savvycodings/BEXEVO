@@ -52,6 +52,8 @@ export type UserGamificationStats = {
   techniqueGain: number;
   maxOverallScore: number | null;
   maxDefenceScore: number | null;
+  /** Completed analyses tagged as net play (volley / net_play category). */
+  netPlayCount: number;
   maxNetPlayScore: number | null;
   maxSmashScore: number | null;
   techniquesWith90: Set<string>;
@@ -309,6 +311,7 @@ export async function loadUserGamificationStats(
   let maxDefenceScore: number | null = null;
   let maxNetPlayScore: number | null = null;
   let maxSmashScore: number | null = null;
+  let netPlayCount = 0;
   const techniquesWith90 = new Set<string>();
   const bestByStroke = new Map<string, number>();
   let hasImprovedShot = false;
@@ -337,6 +340,12 @@ export async function loadUserGamificationStats(
       maxDefenceScore =
         maxDefenceScore == null ? a.score : Math.max(maxDefenceScore, a.score);
     }
+    const strokeLower = (a.strokeLabel ?? "").toLowerCase();
+    const isNetPlay =
+      a.category === "net_play" ||
+      (strokeLower.includes("volley") && !strokeLower.includes("half"));
+    if (isNetPlay) netPlayCount += 1;
+
     if (a.category === "net_play" && a.score != null) {
       maxNetPlayScore =
         maxNetPlayScore == null ? a.score : Math.max(maxNetPlayScore, a.score);
@@ -428,6 +437,7 @@ export async function loadUserGamificationStats(
     ...analysisProgressStats(analysisSnaps),
     maxOverallScore,
     maxDefenceScore,
+    netPlayCount,
     maxNetPlayScore,
     maxSmashScore,
     techniquesWith90,
