@@ -34,19 +34,22 @@ const VIS_MIN = 0.35
 /**
  * How tight the window is vs the full-body square (higher = closer).
  * Tuned so close-ups fill the joint tile (not half-body panels).
+ * Racket/feet stay wider so the pala / stance remain readable (not wrist macros).
  */
 const PART_ZOOM: Record<HologramPartId, number> = {
   // Same tight style as head — joint fills the tile, not the limb below.
-  head: 5.5,
-  shoulder: 5.5,
-  elbow: 5.8,
-  wrist: 6.4,
+  head: 5.0,
+  shoulder: 5.0,
+  elbow: 5.2,
+  wrist: 5.6,
   /** Sized from shoulder→hip span (see keypointCropSidePx), not this alone. */
   torso: 3.2,
-  knee: 5.4,
-  feet: 5.4,
-  /** Tight on the striking hand / pala — keep feet out of frame. */
-  racket: 7.2,
+  /** Hit-side knee; slightly open so thigh/shin stay in frame. */
+  knee: 4.4,
+  /** Both feet / stance — not a single-toe crop. */
+  feet: 3.6,
+  /** Full pala (handle + head), not a wrist macro. */
+  racket: 3.4,
 }
 
 /** Extra landmarks used to shrink the crop around the joint cluster. */
@@ -64,7 +67,8 @@ function partLandmarkNames(part: HologramPartId, side: 'LEFT' | 'RIGHT'): string
     case 'torso':
       return ['LEFT_SHOULDER', 'RIGHT_SHOULDER', 'LEFT_HIP', 'RIGHT_HIP']
     case 'knee':
-      return ['LEFT_HIP', 'RIGHT_HIP', 'LEFT_KNEE', 'RIGHT_KNEE', 'LEFT_ANKLE', 'RIGHT_ANKLE']
+      // Hit-side chain only — both knees made the span centre on the gap between legs.
+      return [`${side}_HIP`, `${side}_KNEE`, `${side}_ANKLE`]
     case 'feet':
       return ['LEFT_ANKLE', 'RIGHT_ANKLE', 'LEFT_HEEL', 'RIGHT_HEEL', 'LEFT_FOOT_INDEX', 'RIGHT_FOOT_INDEX']
     case 'racket':
@@ -134,9 +138,10 @@ export function partCenter(
       return mid(L('LEFT_HIP'), L('RIGHT_HIP'))
     }
     case 'knee':
+      // Prefer striking-side knee — mid(left,right) lands in the gap between legs.
       return (
-        mid(L('LEFT_KNEE'), L('RIGHT_KNEE')) ??
-        (side === 'LEFT' ? point(L('LEFT_KNEE')) : point(L('RIGHT_KNEE')))
+        (side === 'LEFT' ? point(L('LEFT_KNEE')) : point(L('RIGHT_KNEE'))) ??
+        mid(L('LEFT_KNEE'), L('RIGHT_KNEE'))
       )
     case 'feet':
       return (
@@ -144,24 +149,26 @@ export function partCenter(
         mid(L('LEFT_HEEL'), L('RIGHT_HEEL'))
       )
     case 'racket': {
-      // Prefer past the wrist toward the tip (index), else extend elbow→wrist.
+      // Midpoint between wrist and tip estimate so the full pala sits in frame.
       const wrist = side === 'LEFT' ? L('LEFT_WRIST') : L('RIGHT_WRIST')
       const index = side === 'LEFT' ? L('LEFT_INDEX') : L('RIGHT_INDEX')
       const elbow = side === 'LEFT' ? L('LEFT_ELBOW') : L('RIGHT_ELBOW')
+      const hips = mid(L('LEFT_HIP'), L('RIGHT_HIP'))
       const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
-      if (wrist && index) {
-        return {
-          x: clamp01(wrist.x! + (index.x! - wrist.x!) * 1.35),
-          y: clamp01(wrist.y! + (index.y! - wrist.y!) * 1.35),
-        }
+      if (!wrist) return null
+      let tipX = wrist.x!
+      let tipY = wrist.y!
+      if (index) {
+        tipX = clamp01(wrist.x! + (index.x! - wrist.x!) * 1.25)
+        tipY = clamp01(wrist.y! + (index.y! - wrist.y!) * 1.25)
+      } else if (elbow) {
+        tipX = clamp01(wrist.x! + (wrist.x! - elbow.x!) * 1.05)
+        tipY = clamp01(wrist.y! + (wrist.y! - elbow.y!) * 1.05)
       }
-      if (wrist && elbow) {
-        return {
-          x: clamp01(wrist.x! + (wrist.x! - elbow.x!) * 0.85),
-          y: clamp01(wrist.y! + (wrist.y! - elbow.y!) * 0.85),
-        }
+      if (hips && tipY > hips.y! + 0.06) {
+        tipY = clamp01(Math.min(tipY, wrist.y! + Math.max(0, hips.y! - wrist.y!) * 0.4))
       }
-      return point(wrist)
+      return { x: (wrist.x! + tipX) / 2, y: (wrist.y! + tipY) / 2 }
     }
     default:
       return null
@@ -220,6 +227,7 @@ function partCropSide(
 /**
  * Square window centred on (cx,cy) in the source frame.
  * Shrinks near image edges so the focus stays mid-tile (avoids shoulders/torso stuck at the top).
+ * Resizes once to `outSize` (Lanczos) — avoid  tiny→480→1024 double upscales that look soft on phones.
  */
 async function zoomCell(
   source: Buffer,
@@ -227,19 +235,20 @@ async function zoomCell(
   srcH: number,
   cx: number,
   cy: number,
-  sidePx: number
+  sidePx: number,
+  outSize: number = HOLOGRAM_GRID_CELL
 ): Promise<Buffer> {
   const maxSide = Math.min(srcW, srcH)
   const px = cx * srcW
   const py = cy * srcH
   // Room above/below/left/right of the focus point — never ask for more than 2× that.
   const edgeRoom = 2 * Math.min(px, py, srcW - px, srcH - py)
-  let sideC = Math.min(Math.max(32, Math.round(sidePx)), maxSide, Math.max(32, Math.floor(edgeRoom)))
+  const sideC = Math.min(Math.max(32, Math.round(sidePx)), maxSide, Math.max(32, Math.floor(edgeRoom)))
   const left = Math.min(Math.max(0, Math.round(px - sideC / 2)), srcW - sideC)
   const top = Math.min(Math.max(0, Math.round(py - sideC / 2)), srcH - sideC)
   return sharp(source)
     .extract({ left, top, width: sideC, height: sideC })
-    .resize(HOLOGRAM_GRID_CELL, HOLOGRAM_GRID_CELL)
+    .resize(outSize, outSize, { kernel: sharp.kernel.lanczos3 })
     .png()
     .toBuffer()
 }
@@ -365,7 +374,7 @@ function holoMid(
 
 /**
  * Centre of a body-part crop in the *full-body hologram* (0..1), using posed joints.
- * Racket aims past the striking wrist so the head of the pala is in frame — not the shin.
+ * Racket aims mid wrist↔tip so the full pala is in frame — not a wrist macro or the shin.
  */
 export function hologramPartFocus(
   keypoints: Record<string, HoloKp | undefined>,
@@ -374,6 +383,7 @@ export function hologramPartFocus(
 ): { x: number; y: number } | null {
   const hit = side === 'LEFT' ? 'left' : 'right'
   const P = (n: string) => holoPoint(keypoints, n)
+  const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
   switch (part) {
     case 'head':
       return P('nose') ?? holoMid(P('left_eye'), P('right_eye')) ?? holoMid(P('left_ear'), P('right_ear'))
@@ -393,17 +403,35 @@ export function hologramPartFocus(
       )
     }
     case 'knee':
-      return holoMid(P('left_knee'), P('right_knee')) ?? P(`${hit}_knee`)
+      // Prefer striking-side knee — mid(left,right) lands in the gap between legs.
+      return P(`${hit}_knee`) ?? holoMid(P('left_knee'), P('right_knee'))
     case 'feet':
       return (
         holoMid(P('left_ankle'), P('right_ankle')) ??
         holoMid(P('left_big_toe'), P('right_big_toe')) ??
-        holoMid(P('left_heel'), P('right_heel'))
+        holoMid(P('left_heel'), P('right_heel')) ??
+        P(`${hit}_ankle`)
       )
     case 'racket': {
-      // Centre on the striking wrist/hand only. Extending past the wrist toward the
-      // tip often dragged the crop down into the legs on contact frames.
-      return P(`${hit}_wrist`) ?? P(`${hit}_elbow`)
+      const wrist = P(`${hit}_wrist`)
+      const elbow = P(`${hit}_elbow`)
+      const hips = holoMid(P('left_hip'), P('right_hip'))
+      if (!wrist) return P(`${hit}_elbow`)
+      let tip = wrist
+      if (elbow) {
+        tip = {
+          x: clamp01(wrist.x + (wrist.x - elbow.x) * 1.05),
+          y: clamp01(wrist.y + (wrist.y - elbow.y) * 1.05),
+        }
+      }
+      // Tip estimate into the lower body → pull back so feet stay out of the pala tile.
+      if (hips && tip.y > hips.y + 0.06) {
+        tip = {
+          x: tip.x,
+          y: clamp01(Math.min(tip.y, wrist.y + Math.max(0, hips.y - wrist.y) * 0.4)),
+        }
+      }
+      return { x: (wrist.x + tip.x) / 2, y: (wrist.y + tip.y) / 2 }
     }
     default:
       return null
@@ -425,6 +453,10 @@ function keypointCropSidePx(
   const fromZoom = Math.round(Math.min(srcW, srcH) / Math.max(1.2, PART_ZOOM[part]))
   const hit = side === 'LEFT' ? 'left' : 'right'
   const P = (n: string) => holoPoint(keypoints, n)
+  const maxSide = Math.min(srcW, srcH)
+  // Keep enough source pixels that a 1024 output is not a soft 3–5× blow-up.
+  const qualityFloor = Math.round(maxSide * 0.22)
+
   if (part === 'torso') {
     const shoulders = holoMid(P('left_shoulder'), P('right_shoulder'))
     const hips = holoMid(P('left_hip'), P('right_hip'))
@@ -435,15 +467,47 @@ function keypointCropSidePx(
       const spanX =
         Math.abs((P('left_shoulder')?.x ?? 0.4) - (P('right_shoulder')?.x ?? 0.6)) * srcW
       const sidePx = Math.max(Math.round(half * 2.15), Math.round(spanX * 1.35), 48)
-      const capped = Math.min(sidePx, Math.round(Math.min(srcW, srcH) * 0.4))
-      return Math.max(40, Math.min(capped, Math.min(srcW, srcH)))
+      const capped = Math.min(sidePx, Math.round(maxSide * 0.4))
+      return Math.max(40, Math.min(capped, maxSide))
     }
   }
   if (part === 'shoulder') {
     // Match head: fixed tight zoom on the joint (no elbow / opposite-shoulder span).
-    return Math.max(40, Math.min(fromZoom, Math.min(srcW, srcH)))
+    return Math.max(40, Math.min(Math.max(fromZoom, qualityFloor), maxSide))
   }
-  return Math.max(40, Math.min(fromZoom, Math.min(srcW, srcH)))
+  if (part === 'racket') {
+    const wrist = P(`${hit}_wrist`)
+    const elbow = P(`${hit}_elbow`)
+    if (wrist && elbow) {
+      const forearm = Math.hypot((wrist.x - elbow.x) * srcW, (wrist.y - elbow.y) * srcH)
+      // ~3.2× forearm ≈ handle + head of a padel pala in image space.
+      const fromSpan = Math.round(Math.max(forearm * 3.2, qualityFloor))
+      return Math.max(40, Math.min(Math.max(fromZoom, fromSpan), Math.round(maxSide * 0.55), maxSide))
+    }
+  }
+  if (part === 'knee') {
+    const knee = P(`${hit}_knee`)
+    const hip = P(`${hit}_hip`)
+    const ankle = P(`${hit}_ankle`)
+    if (knee && (hip || ankle)) {
+      const pts = [knee, hip, ankle].filter(Boolean) as { x: number; y: number }[]
+      const xs = pts.map((p) => p.x * srcW)
+      const ys = pts.map((p) => p.y * srcH)
+      const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys))
+      const fromSpan = Math.round(Math.max(span * 2.1, qualityFloor))
+      return Math.max(40, Math.min(Math.max(fromZoom, fromSpan), Math.round(maxSide * 0.45), maxSide))
+    }
+  }
+  if (part === 'feet') {
+    const la = P('left_ankle')
+    const ra = P('right_ankle')
+    if (la && ra) {
+      const span = Math.max(Math.abs(la.x - ra.x) * srcW, Math.abs(la.y - ra.y) * srcH)
+      const fromSpan = Math.round(Math.max(span * 2.8, qualityFloor))
+      return Math.max(40, Math.min(Math.max(fromZoom, fromSpan), Math.round(maxSide * 0.5), maxSide))
+    }
+  }
+  return Math.max(40, Math.min(Math.max(fromZoom, qualityFloor), maxSide))
 }
 
 export async function cropPartsFromHologramKeypoints(opts: {
@@ -462,13 +526,7 @@ export async function cropPartsFromHologramKeypoints(opts: {
     const center = hologramPartFocus(opts.keypoints, part, opts.side)
     if (!center) continue
     const sidePx = keypointCropSidePx(opts.keypoints, part, opts.side, srcW, srcH)
-    parts[part] = await zoomCell(opts.fullBody, srcW, srcH, center.x, center.y, sidePx)
-    if (opts.outSize !== HOLOGRAM_GRID_CELL) {
-      parts[part] = await sharp(parts[part]!)
-        .resize(opts.outSize, opts.outSize, { fit: 'fill' })
-        .png()
-        .toBuffer()
-    }
+    parts[part] = await zoomCell(opts.fullBody, srcW, srcH, center.x, center.y, sidePx, opts.outSize)
   }
   return parts
 }

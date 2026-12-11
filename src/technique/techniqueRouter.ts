@@ -105,6 +105,7 @@ import {
   generateHologramFromStill,
   hologramStoredFile,
   hologramUploadRoot,
+  HOLOGRAM_PARTS_VERSION,
   HOLOGRAM_PROMPT_WHITE,
   HologramError,
   isHologramConfigured,
@@ -5678,7 +5679,7 @@ router.get('/analysis/:id/hologram', async (req, res) => {
     if (cached) await healOrbitFromDisk(analysis.id, cached, metrics)
     // Re-crop body-part tiles from the full hologram when Nano Banana swapped racket/feet/etc.
     cached = parseCachedHologram(metrics.hologram)
-    if (cached?.parts && (cached.partsVersion ?? 0) < 7) {
+    if (cached?.parts && (cached.partsVersion ?? 0) < HOLOGRAM_PARTS_VERSION) {
       const shot = metrics.user_shot as { racketHand?: string; racket_hand?: string } | undefined
       const hand = (shot?.racketHand ?? shot?.racket_hand ?? '').toString().toLowerCase()
       const racketSide = hand.startsWith('l') ? 'LEFT' : hand.startsWith('r') ? 'RIGHT' : null

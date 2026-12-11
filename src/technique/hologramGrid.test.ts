@@ -95,19 +95,33 @@ test('buildHologramGrid and sliceHologramGrid round-trip cell 0', async () => {
   assert.ok(sliced.parts.torso)
 })
 
-test('hologramPartFocus aims racket at the wrist, not at the ankles', () => {
+test('hologramPartFocus frames the pala past the wrist, not the ankles', () => {
   const keypoints = {
     right_wrist: { x: 0.72, y: 0.42, score: 0.9 },
     right_elbow: { x: 0.6, y: 0.4, score: 0.9 },
+    left_hip: { x: 0.42, y: 0.55, score: 0.9 },
+    right_hip: { x: 0.58, y: 0.55, score: 0.9 },
     left_ankle: { x: 0.45, y: 0.9, score: 0.9 },
     right_ankle: { x: 0.55, y: 0.9, score: 0.9 },
     nose: { x: 0.5, y: 0.18, score: 0.9 },
   }
   const racket = hologramPartFocus(keypoints, 'racket', 'RIGHT')!
-  assert.deepEqual(racket, { x: 0.72, y: 0.42 })
+  // Mid wrist↔tip: further out than the wrist, still nowhere near the feet.
+  assert.ok(racket.x > 0.72)
+  assert.ok(racket.x < 0.9)
+  assert.ok(Math.abs(racket.y - 0.42) < 0.05)
   const feet = hologramPartFocus(keypoints, 'feet', 'RIGHT')!
   assert.ok(feet.y > 0.8)
   assert.ok(Math.abs(racket.y - feet.y) > 0.3)
+})
+
+test('hologramPartFocus prefers the striking-side knee, not the gap between legs', () => {
+  const keypoints = {
+    left_knee: { x: 0.35, y: 0.72, score: 0.9 },
+    right_knee: { x: 0.65, y: 0.72, score: 0.9 },
+  }
+  assert.deepEqual(hologramPartFocus(keypoints, 'knee', 'RIGHT'), { x: 0.65, y: 0.72 })
+  assert.deepEqual(hologramPartFocus(keypoints, 'knee', 'LEFT'), { x: 0.35, y: 0.72 })
 })
 
 test('cropPartsFromHologramKeypoints returns each part buffer', async () => {

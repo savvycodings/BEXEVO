@@ -172,7 +172,7 @@ export type HologramKeypoints = Record<string, HologramKeypoint>
 export type HologramOrbitFrame = { frame: number; keypoints: HologramKeypoints }
 
 /** Bumped when part close-ups are re-cropped from the full-body hologram (not board cells). */
-export const HOLOGRAM_PARTS_VERSION = 7
+export const HOLOGRAM_PARTS_VERSION = 8
 
 export type HologramResult = {
   image: string
@@ -184,10 +184,10 @@ export type HologramResult = {
   /**
    * Close-up hologram cells for Smart 3D body-part taps.
    * Prefer keypoint crops from the full-body still (`partsVersion` ≥ 7) — Nano Banana
-   * board cells often swap feet/racket.
+   * board cells often swap feet/racket. Version 8+ widens racket/feet and uses hit-side knee.
    */
   parts?: Partial<Record<HologramPartId, string>> | null
-  /** 7 = parts re-cropped from full body + keypoints (correct framing per joint). */
+  /** ≥7 = parts re-cropped from full body + keypoints; ≥8 = racket/knee/feet framing polish. */
   partsVersion?: number | null
   /** Optional path to the edited 3×3 board (debug / future unpacks). */
   gridImage?: string | null
