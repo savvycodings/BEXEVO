@@ -56,6 +56,15 @@ async function findPair(a: string, b: string): Promise<FriendshipRow | null> {
   return rows[0] ?? null;
 }
 
+/** Gate friend DMs — both users must have an accepted friendship row. */
+export async function requireAcceptedFriendship(a: string, b: string): Promise<FriendshipRow> {
+  const row = await findPair(a, b);
+  if (!row || row.status !== "accepted") {
+    throw new FriendsError(403, "Not friends");
+  }
+  return row;
+}
+
 async function findById(id: string): Promise<FriendshipRow | null> {
   const rows = await db.select().from(friendship).where(eq(friendship.id, id)).limit(1);
   return rows[0] ?? null;

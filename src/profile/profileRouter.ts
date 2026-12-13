@@ -4,12 +4,13 @@ import path from "path";
 import multer from "multer";
 import { randomUUID } from "crypto";
 import { fromNodeHeaders } from "better-auth/node";
-import { and, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import { auth } from "../auth";
 import {
   db,
   user,
   userProfile,
+  userProfileMedia,
   coachStudent,
   coachVideoReview,
   techniqueAnalysis,
@@ -57,8 +58,54 @@ const chatUpload = multer({
 });
 
 const PROFILE_UPLOAD_ROOT = path.join(process.cwd(), "uploads", "profile");
+const PROFILE_MEDIA_UPLOAD_ROOT = path.join(process.cwd(), "uploads", "profile-media");
+const PROFILE_MEDIA_MAX_BYTES = 80 * 1024 * 1024;
+const PROFILE_MEDIA_MAX_FILES = 12;
+const PROFILE_MEDIA_CAP = 30;
 const CHAT_UPLOAD_ROOT = path.join(process.cwd(), "uploads", "chat");
 const ADMIN_HUB_GATE_PASSWORD = process.env.ADMIN_HUB_GATE_PASSWORD || "xevodev";
+
+const profileMediaUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: PROFILE_MEDIA_MAX_BYTES, files: PROFILE_MEDIA_MAX_FILES },
+  fileFilter: (_req, file, cb) => {
+    const mime = String(file.mimetype || "").toLowerCase();
+    const name = String(file.originalname || "").toLowerCase();
+    const ok =
+      mime.startsWith("image/") ||
+      mime.startsWith("video/") ||
+      /\.(jpe?g|png|webp|gif|heic|mp4|mov|m4v|webm)$/i.test(name);
+    cb(null, ok);
+  },
+});
+
+function profileMediaKindFor(mime: string, originalName?: string): "photo" | "video" | null {
+  const low = String(mime || "").toLowerCase();
+  const name = String(originalName || "").toLowerCase();
+  if (low.startsWith("image/") || /\.(jpe?g|png|webp|gif|heic)$/i.test(name)) return "photo";
+  if (low.startsWith("video/") || /\.(mp4|mov|m4v|webm)$/i.test(name)) return "video";
+  return null;
+}
+
+function profileMediaExtFor(mime: string, originalName?: string): string {
+  const fromName = path.extname(originalName || "").toLowerCase();
+  if (
+    [".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".mp4", ".mov", ".m4v", ".webm"].includes(
+      fromName
+    )
+  ) {
+    return fromName === ".jpeg" ? ".jpg" : fromName;
+  }
+  const low = mime.toLowerCase();
+  if (low.includes("png")) return ".png";
+  if (low.includes("webp")) return ".webp";
+  if (low.includes("gif")) return ".gif";
+  if (low.includes("mp4")) return ".mp4";
+  if (low.includes("quicktime") || low.includes("mov")) return ".mov";
+  if (low.includes("webm")) return ".webm";
+  if (low.startsWith("video/")) return ".mp4";
+  return ".jpg";
+}
 
 type CoachStudentRole = "coach" | "student" | "none";
 
@@ -629,6 +676,177 @@ router.post("/avatar", upload.single("avatar"), async (req, res) => {
   } catch (e: any) {
     console.error("[Profile] avatar error", e);
     return res.status(500).json({ error: "Failed to update avatar" });
+  }
+});
+
+/** Public list of a player's curated photos/videos. */
+router.get("/users/:userId/media", async (req, res) => {
+  try {
+    const requesterId = await resolveUserId(req);
+    if (!requesterId) return res.status(401).json({ error: "Unauthorized" });
+
+    const targetUserId = String(req.params.userId || "").trim();
+    if (!targetUserId) return res.status(400).json({ error: "Missing userId" });
+
+    const rows = await db
+      .select({
+        id: userProfileMedia.id,
+        userId: userProfileMedia.userId,
+        kind: userProfileMedia.kind,
+        mediaUrl: userProfileMedia.mediaUrl,
+        thumbUrl: userProfileMedia.thumbUrl,
+        durationSec: userProfileMedia.durationSec,
+        sortOrder: userProfileMedia.sortOrder,
+        createdAt: userProfileMedia.createdAt,
+      })
+      .from(userProfileMedia)
+      .where(eq(userProfileMedia.userId, targetUserId))
+      .orderBy(asc(userProfileMedia.sortOrder), asc(userProfileMedia.createdAt));
+
+    return res.json({
+      items: rows.map((r) => ({
+        id: r.id,
+        userId: r.userId,
+        kind: r.kind === "video" ? "video" : "photo",
+        mediaUrl: r.mediaUrl,
+        thumbUrl: r.thumbUrl,
+        durationSec: r.durationSec,
+        sortOrder: r.sortOrder,
+        createdAt: r.createdAt.toISOString(),
+      })),
+    });
+  } catch (e: unknown) {
+    console.error("[Profile] media list error", e);
+    return res.status(500).json({ error: "Failed to load profile media" });
+  }
+});
+
+/** Upload one or more photos/videos to the signed-in player's gallery. */
+router.post("/media", (req, res) => {
+  profileMediaUpload.array("files", PROFILE_MEDIA_MAX_FILES)(req, res, async (err: unknown) => {
+    if (err) {
+      const msg = err instanceof Error ? err.message : "Invalid upload";
+      return res.status(400).json({ error: msg });
+    }
+
+    try {
+      const userId = await resolveUserId(req);
+      if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+      const files = Array.isArray(req.files) ? (req.files as Express.Multer.File[]) : [];
+      if (files.length === 0) {
+        return res.status(400).json({ error: "No media files" });
+      }
+
+      const existing = await db
+        .select({ id: userProfileMedia.id, sortOrder: userProfileMedia.sortOrder })
+        .from(userProfileMedia)
+        .where(eq(userProfileMedia.userId, userId))
+        .orderBy(asc(userProfileMedia.sortOrder));
+
+      if (existing.length >= PROFILE_MEDIA_CAP) {
+        return res.status(400).json({ error: `Media limit of ${PROFILE_MEDIA_CAP} reached` });
+      }
+
+      const remaining = PROFILE_MEDIA_CAP - existing.length;
+      const toStore = files.slice(0, remaining);
+      if (!fs.existsSync(PROFILE_MEDIA_UPLOAD_ROOT)) {
+        fs.mkdirSync(PROFILE_MEDIA_UPLOAD_ROOT, { recursive: true });
+      }
+
+      let nextSort =
+        existing.length > 0 ? Math.max(...existing.map((r) => r.sortOrder)) + 1 : 0;
+
+      const inserted: Array<{
+        id: string;
+        userId: string;
+        kind: "photo" | "video";
+        mediaUrl: string;
+        thumbUrl: string | null;
+        durationSec: number | null;
+        sortOrder: number;
+        createdAt: string;
+      }> = [];
+
+      for (const file of toStore) {
+        if (!file?.buffer?.length) continue;
+        const kind = profileMediaKindFor(file.mimetype || "", file.originalname);
+        if (!kind) continue;
+        const ext = profileMediaExtFor(file.mimetype || "", file.originalname);
+        const fileName = `${userId}-${randomUUID()}${ext}`;
+        const absPath = path.join(PROFILE_MEDIA_UPLOAD_ROOT, fileName);
+        await fs.promises.writeFile(absPath, file.buffer);
+        const mediaUrl = `/uploads/profile-media/${fileName}`;
+        const id = randomUUID();
+        const sortOrder = nextSort++;
+        const now = new Date();
+        await db.insert(userProfileMedia).values({
+          id,
+          userId,
+          kind,
+          mediaUrl,
+          thumbUrl: null,
+          durationSec: null,
+          sortOrder,
+          createdAt: now,
+        });
+        inserted.push({
+          id,
+          userId,
+          kind,
+          mediaUrl,
+          thumbUrl: null,
+          durationSec: null,
+          sortOrder,
+          createdAt: now.toISOString(),
+        });
+      }
+
+      if (inserted.length === 0) {
+        return res.status(400).json({ error: "No valid media files" });
+      }
+
+      return res.json({ ok: true, items: inserted });
+    } catch (e: unknown) {
+      console.error("[Profile] media upload error", e);
+      return res.status(500).json({ error: "Failed to upload profile media" });
+    }
+  });
+});
+
+/** Delete one of the signed-in player's gallery items. */
+router.delete("/media/:mediaId", async (req, res) => {
+  try {
+    const userId = await resolveUserId(req);
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    const mediaId = String(req.params.mediaId || "").trim();
+    if (!mediaId) return res.status(400).json({ error: "Missing mediaId" });
+
+    const row = await db.query.userProfileMedia.findFirst({
+      where: (m, { and: _and, eq: _eq }) =>
+        _and(_eq(m.id, mediaId), _eq(m.userId, userId)),
+    });
+    if (!row) return res.status(404).json({ error: "Media not found" });
+
+    await db
+      .delete(userProfileMedia)
+      .where(and(eq(userProfileMedia.id, mediaId), eq(userProfileMedia.userId, userId)));
+
+    for (const rel of [row.mediaUrl, row.thumbUrl]) {
+      if (!rel || !rel.startsWith("/uploads/profile-media/")) continue;
+      const abs = path.join(process.cwd(), rel.replace(/^\//, ""));
+      try {
+        if (fs.existsSync(abs)) await fs.promises.unlink(abs);
+      } catch {
+        /* ignore missing file */
+      }
+    }
+
+    return res.json({ ok: true });
+  } catch (e: unknown) {
+    console.error("[Profile] media delete error", e);
+    return res.status(500).json({ error: "Failed to delete profile media" });
   }
 });
 

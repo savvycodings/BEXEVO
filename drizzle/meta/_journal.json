@@ -365,6 +365,20 @@
       "when": 1794500000000,
       "tag": "0055_user_profile_about",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1794600000000,
+      "tag": "0056_user_profile_media",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1794700000000,
+      "tag": "0057_friend_chat",
+      "breakpoints": true
     }
   ]
 }

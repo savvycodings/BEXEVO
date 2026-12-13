@@ -812,6 +812,31 @@ export const coachGalleryPhoto = pgTable(
   ]
 );
 
+/** Player-owned photos/videos shown on public profiles (not coach gallery). */
+export const userProfileMedia = pgTable(
+  "user_profile_media",
+  {
+    id: text("id").primaryKey(),
+    userId: text("userId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    /** `photo` | `video` */
+    kind: text("kind").notNull(),
+    /** Absolute URL or `/uploads/profile-media/...` path. */
+    mediaUrl: text("mediaUrl").notNull(),
+    /** Optional poster/thumb for videos (or photo preview). */
+    thumbUrl: text("thumbUrl"),
+    /** Duration in seconds for videos. */
+    durationSec: integer("durationSec"),
+    sortOrder: integer("sortOrder").notNull().default(0),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+  },
+  (table) => [
+    index("user_profile_media_user_created_idx").on(table.userId, table.createdAt),
+    index("user_profile_media_user_sort_idx").on(table.userId, table.sortOrder),
+  ]
+);
+
 /** Coach You profile paragraphs (heading + body) shown under date/location. */
 export const coachProfileSection = pgTable(
   "coach_profile_section",
@@ -1233,6 +1258,43 @@ export const friendship = pgTable(
     ),
     index("friendship_addressee_status_idx").on(table.addresseeUserId, table.status),
     index("friendship_requester_status_idx").on(table.requesterUserId, table.status),
+  ]
+);
+
+/** Private 1:1 chat for accepted friends (separate from coach–student chat). */
+export const friendChat = pgTable(
+  "friend_chat",
+  {
+    id: text("id").primaryKey(),
+    friendshipId: text("friendshipId")
+      .notNull()
+      .unique()
+      .references(() => friendship.id, { onDelete: "cascade" }),
+    lastMessageAt: timestamp("lastMessageAt"),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+  },
+  (table) => [index("friend_chat_last_message_idx").on(table.lastMessageAt)]
+);
+
+export const friendChatMessage = pgTable(
+  "friend_chat_message",
+  {
+    id: text("id").primaryKey(),
+    chatId: text("chatId")
+      .notNull()
+      .references(() => friendChat.id, { onDelete: "cascade" }),
+    senderUserId: text("senderUserId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull().default("text"),
+    body: text("body").notNull(),
+    metadata: jsonb("metadata").$type<Record<string, unknown>>(),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+  },
+  (table) => [
+    index("friend_chat_message_chat_created_idx").on(table.chatId, table.createdAt),
+    index("friend_chat_message_sender_idx").on(table.senderUserId),
   ]
 );
 

@@ -15,6 +15,12 @@ import {
   sendRequest,
   unfriend,
 } from "./friendsService";
+import {
+  friendChatUpload,
+  getFriendChatMessages,
+  postFriendChatMessage,
+  uploadFriendChatMedia,
+} from "./friendsChat";
 
 const router = express.Router();
 router.use(express.json());
@@ -119,6 +125,34 @@ router.get(
   "/",
   authed("list", async (_req, res, userId) => {
     res.json({ friends: await listFriends(userId) });
+  })
+);
+
+router.get(
+  "/chat/:peerUserId/messages",
+  authed("friend chat messages", async (req, res, userId) => {
+    const peerUserId = param(req, "peerUserId");
+    res.json(await getFriendChatMessages(userId, peerUserId));
+  })
+);
+
+router.post(
+  "/chat/:peerUserId/messages",
+  authed("friend chat send", async (req, res, userId) => {
+    const peerUserId = param(req, "peerUserId");
+    const message = await postFriendChatMessage(userId, peerUserId, req.body ?? {});
+    res.status(201).json({ message });
+  })
+);
+
+router.post(
+  "/chat/:peerUserId/media",
+  friendChatUpload.single("file"),
+  authed("friend chat media", async (req, res, userId) => {
+    const peerUserId = param(req, "peerUserId");
+    const file = req.file;
+    if (!file) return res.status(400).json({ error: "No media file" });
+    res.json(await uploadFriendChatMedia(userId, peerUserId, file));
   })
 );
 
