@@ -1027,10 +1027,16 @@ export async function generateHologram(opts: {
     ? pickPoseLandmarksForHologram(opts.poseData, opts.moment, opts.fpsHint)
     : null
 
-  // OpenRouter / OpenAI get the 3×3 board when MediaPipe can place the close-ups.
-  // Comfy keeps the single full-body crop (its workflows are not board-aware).
+  // Default: send Nano Banana the single full-body contact crop so it keeps the player's
+  // pose (lob arms-out, etc.). The 3×3 board helped part close-ups but the model often
+  // invents a new swing when restyling nine panels — Smart 3D then shows that wrong pose.
+  // Set HOLOGRAM_USE_GRID=1 to opt back into the board. Part zooms still come from
+  // cropPartsFromHologramKeypoints on the full-body hologram below.
+  // Comfy always uses the single crop (its workflows are not board-aware).
   const useGrid =
-    Boolean(landmarks) && (provider === 'openrouter' || provider === 'openai')
+    process.env.HOLOGRAM_USE_GRID?.trim() === '1' &&
+    Boolean(landmarks) &&
+    (provider === 'openrouter' || provider === 'openai')
   let editInput = frame
   let gridPrompt = basePrompt
   let filledParts: HologramPartId[] = []
@@ -1055,6 +1061,12 @@ export async function generateHologram(opts: {
     } catch (e: any) {
       console.warn('[Technique][hologram] grid build failed, using full-body still', e?.message)
     }
+  } else {
+    console.log('[Technique][hologram] edit input = full-body contact crop (grid off)', {
+      analysisId: opts.analysisId,
+      provider,
+      bytes: editInput.length,
+    })
   }
 
   let edited: Buffer

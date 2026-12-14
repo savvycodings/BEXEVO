@@ -305,6 +305,50 @@ export async function loadSharedProHologram(id: string): Promise<HologramResult 
   }
 }
 
+/**
+ * Ideal Form for this shot: prefer the player's camera, else any finished shared
+ * orbit for the same stroke (local-auth often lacks the exact view on disk/DB).
+ */
+export async function loadSharedProHologramForShot(
+  strokePreset: string,
+  viewId: string
+): Promise<{ clipId: string; result: HologramResult } | null> {
+  const preset = strokePreset.trim()
+  const view = viewId.trim() || 'front'
+  if (!preset) return null
+  const preferred = proClipId(preset, view)
+  const exact = await loadSharedProHologram(preferred)
+  if (exact?.orbitVideo || exact?.image) {
+    return { clipId: preferred, result: exact }
+  }
+  const { db } = await import('../db')
+  const { proHologramRender } = await import('../db/schema')
+  const { eq, and, isNotNull } = await import('drizzle-orm')
+  const rows = await db
+    .select({
+      id: proHologramRender.id,
+      viewId: proHologramRender.viewId,
+      orbitVideo: proHologramRender.orbitVideo,
+    })
+    .from(proHologramRender)
+    .where(and(eq(proHologramRender.strokePreset, preset), isNotNull(proHologramRender.orbitVideo)))
+  if (!rows.length) return null
+  const order = [view, ...PRO_LIBRARY_VIEWS.filter((v) => v !== view)]
+  for (const want of order) {
+    const hit = rows.find((r) => r.viewId === want && r.orbitVideo)
+    if (!hit) continue
+    const result = await loadSharedProHologram(hit.id)
+    if (result?.orbitVideo || result?.image) {
+      console.log('[Technique][hologram] pro shared fallback view', {
+        wanted: preferred,
+        using: hit.id,
+      })
+      return { clipId: hit.id, result }
+    }
+  }
+  return null
+}
+
 /** Keep the Ideal Form still so the next player with this shot does not call Nano Banana. */
 export async function saveSharedProHologram(opts: {
   id: string

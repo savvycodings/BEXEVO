@@ -118,6 +118,7 @@ import {
   findProClip,
   findProImpactStill,
   loadSharedProHologram,
+  loadSharedProHologramForShot,
   proClipId,
   proLibraryRoot,
   proOrbitDiskPath,
@@ -5405,18 +5406,23 @@ async function ensureProHologram(
   proClipLocks.add(clipId)
   let started = false
   try {
-    const shared = await loadSharedProHologram(clipId).catch((e) => {
+    const sharedHit = await loadSharedProHologramForShot(preset, viewId).catch((e) => {
       console.warn('[Technique][hologram] pro cache read failed', e?.message)
       return null
     })
-    if (shared?.orbitVideo) {
+    if (sharedHit?.result?.orbitVideo) {
       await writeHologramState(analysisId, {
-        hologram_pro: shared,
+        hologram_pro: sharedHit.result,
         hologram_pro_job: { status: 'done', startedAt, finishedAt: startedAt },
       })
-      metrics.hologram_pro = shared
+      metrics.hologram_pro = sharedHit.result
       metrics.hologram_pro_job = { status: 'done', startedAt, finishedAt: startedAt }
-      console.log('[Technique][hologram] pro reused', { analysisId, clipId, video: shared.orbitVideo })
+      console.log('[Technique][hologram] pro reused', {
+        analysisId,
+        wanted: clipId,
+        clipId: sharedHit.clipId,
+        video: sharedHit.result.orbitVideo,
+      })
       return
     }
     const job = proJobOf(metrics)
@@ -5486,7 +5492,7 @@ async function ensureProHologram(
     started = true
     void (async () => {
       try {
-        let still = shared?.image ? shared : null
+        let still = sharedHit?.result?.image ? sharedHit.result : null
         // Prefer a white Banana still. Impact PNGs are filmed photos — Seedance alone stays photoreal.
         if (impact && (!still || !proStoredFile(still.image))) {
           const rendered = await generateHologramFromStill({
