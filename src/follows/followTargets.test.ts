@@ -21,8 +21,15 @@ test("country names and non-letter codes are rejected", () => {
 
 test("unknown target types are rejected", () => {
   assert.deepEqual(normalizeTarget("club", "abc"), { ok: false, error: "bad_target_type" });
-  assert.deepEqual(normalizeTarget("player", "abc"), { ok: false, error: "bad_target_type" });
   assert.deepEqual(normalizeTarget(undefined, "abc"), { ok: false, error: "bad_target_type" });
+});
+
+test("player ids must be non-empty", () => {
+  assert.deepEqual(normalizeTarget("player", ""), { ok: false, error: "bad_target_id" });
+  assert.deepEqual(normalizeTarget("player", "user_123"), {
+    ok: true,
+    target: { targetType: "player", targetId: "user_123" },
+  });
 });
 
 test("coach ids must be non-empty", () => {

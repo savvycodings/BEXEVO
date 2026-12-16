@@ -326,8 +326,9 @@ export const userProfile = pgTable("user_profile", {
 
 /**
  * One-way follows with no approval. `targetType` is plain text checked in code ('coach' |
- * 'country' today); `targetId` is a user id for coaches and an uppercase ISO alpha-2 code for
- * countries, so there is no FK on the target. Coach reads join `user` so deleted coaches drop out.
+ * 'player' | 'country' today); `targetId` is a user id for coaches/players and an uppercase ISO
+ * alpha-2 code for countries, so there is no FK on the target. Coach reads join `user` so deleted
+ * coaches drop out.
  */
 export const follow = pgTable(
   "follow",

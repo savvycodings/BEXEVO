@@ -1,13 +1,13 @@
 import express from "express";
 import { fromNodeHeaders } from "better-auth/node";
 import { randomUUID } from "crypto";
-import { and, count, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, inArray } from "drizzle-orm";
 import { auth } from "../auth";
 import { db, follow, user, userProfile } from "../db";
 import { normalizeTarget, type FollowTarget } from "./followTargets";
 
 /**
- * One-way follows of coaches and countries (no approval, no notification).
+ * One-way follows of coaches, players and countries (no approval, no notification).
  *   GET    /me                      -> { coaches: string[], countries: string[] } newest first
  *   GET    /:targetType/:targetId   -> { following, followerCount, followingCount? }
  *   PUT    /:targetType/:targetId   -> follow (idempotent)
@@ -42,6 +42,15 @@ async function followerCount(target: FollowTarget): Promise<number> {
   return Number(rows[0]?.n ?? 0);
 }
 
+/** Followers of a person: player follows plus coach follows of the same user id. */
+async function personFollowerCount(userId: string): Promise<number> {
+  const rows = await db
+    .select({ n: count() })
+    .from(follow)
+    .where(and(eq(follow.targetId, userId), inArray(follow.targetType, ["player", "coach"])));
+  return Number(rows[0]?.n ?? 0);
+}
+
 /** How many coaches/countries this user follows (for a coach profile’s “Following” stat). */
 async function followingCountForUser(userId: string): Promise<number> {
   const rows = await db
@@ -71,9 +80,9 @@ type TargetCheck =
   | { ok: false; status: number; error: string };
 
 /**
- * Parses the URL target. `mode` decides how strict coach targets are:
- * - follow: no self-follow, the user must exist (404) and be a coach (400)
- * - read: the user must exist (404)
+ * Parses the URL target. `mode` decides how strict person targets are:
+ * - follow: no self-follow; coaches/players must exist (404); coaches must have the coach role (400)
+ * - read: coaches/players must exist (404)
  * - unfollow: syntax only, so a follow can always be removed
  */
 async function checkTarget(
@@ -90,7 +99,7 @@ async function checkTarget(
     };
   }
   const target = parsed.target;
-  if (target.targetType !== "coach" || mode === "unfollow") return { ok: true, target };
+  if (target.targetType === "country" || mode === "unfollow") return { ok: true, target };
 
   if (mode === "follow" && target.targetId === requesterId) {
     return { ok: false, status: 400, error: "You can't follow yourself" };
@@ -101,8 +110,14 @@ async function checkTarget(
     .leftJoin(userProfile, eq(userProfile.userId, user.id))
     .where(eq(user.id, target.targetId))
     .limit(1);
-  if (!rows[0]) return { ok: false, status: 404, error: "Coach not found" };
-  if (mode === "follow" && rows[0].role !== "coach") {
+  if (!rows[0]) {
+    return {
+      ok: false,
+      status: 404,
+      error: target.targetType === "coach" ? "Coach not found" : "Player not found",
+    };
+  }
+  if (target.targetType === "coach" && mode === "follow" && rows[0].role !== "coach") {
     return { ok: false, status: 400, error: "That user is not a coach" };
   }
   return { ok: true, target };
@@ -143,17 +158,20 @@ router.get("/:targetType/:targetId", async (req, res) => {
     const check = await checkTarget(req, userId, "read");
     if (!check.ok) return res.status(check.status).json({ error: check.error });
 
+    const person = check.target.targetType === "coach" || check.target.targetType === "player";
     const [following, followers] = await Promise.all([
       isFollowing(userId, check.target),
-      followerCount(check.target),
+      check.target.targetType === "player"
+        ? personFollowerCount(check.target.targetId)
+        : followerCount(check.target),
     ]);
     const payload: {
       following: boolean;
       followerCount: number;
       followingCount?: number;
     } = { following, followerCount: followers };
-    // Coach profiles also show how many people/countries that coach follows.
-    if (check.target.targetType === "coach") {
+    // Person profiles also show how many coaches/players/countries that user follows.
+    if (person) {
       payload.followingCount = await followingCountForUser(check.target.targetId);
     }
     return res.json(payload);
@@ -189,9 +207,12 @@ router.put("/:targetType/:targetId", async (req, res) => {
       followingCount?: number;
     } = {
       following: true,
-      followerCount: await followerCount(check.target),
+      followerCount:
+        check.target.targetType === "player"
+          ? await personFollowerCount(check.target.targetId)
+          : await followerCount(check.target),
     };
-    if (check.target.targetType === "coach") {
+    if (check.target.targetType === "coach" || check.target.targetType === "player") {
       payload.followingCount = await followingCountForUser(check.target.targetId);
     }
     return res.json(payload);
@@ -223,9 +244,12 @@ router.delete("/:targetType/:targetId", async (req, res) => {
       followingCount?: number;
     } = {
       following: false,
-      followerCount: await followerCount(check.target),
+      followerCount:
+        check.target.targetType === "player"
+          ? await personFollowerCount(check.target.targetId)
+          : await followerCount(check.target),
     };
-    if (check.target.targetType === "coach") {
+    if (check.target.targetType === "coach" || check.target.targetType === "player") {
       payload.followingCount = await followingCountForUser(check.target.targetId);
     }
     return res.json(payload);

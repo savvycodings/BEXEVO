@@ -224,6 +224,12 @@ export async function acceptedFriendIds(userId: string): Promise<string[]> {
   return rows.map((r) => (r.requester === userId ? r.addressee : r.requester));
 }
 
+/** How many accepted friends this user has. */
+export async function friendCount(userId: string): Promise<number> {
+  const ids = await acceptedFriendIds(userId);
+  return ids.length;
+}
+
 /** Accepted friends with display fields, sorted by name. */
 export async function listFriends(userId: string) {
   const ids = await acceptedFriendIds(userId);
