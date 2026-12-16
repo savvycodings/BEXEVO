@@ -248,14 +248,14 @@ export function buildCountryDetail(
 // Database reads
 // ---------------------------------------------------------------------------
 
-let cache: { at: number; promise: Promise<RatedPlayer[]> } | null = null;
+let ratingCache: { at: number; promise: Promise<Map<string, number>> } | null = null;
 
 /** Drops the cached player list (tests, or after seeding). */
 export function clearRankingCache(): void {
-  cache = null;
+  ratingCache = null;
 }
 
-async function queryRatedPlayers(): Promise<RatedPlayer[]> {
+async function queryRatings(): Promise<Map<string, number>> {
   const scoreRows = await db
     .select({
       userId: techniqueAnalysis.userId,
@@ -265,9 +265,25 @@ async function queryRatedPlayers(): Promise<RatedPlayer[]> {
     })
     .from(techniqueAnalysis)
     .where(eq(techniqueAnalysis.status, "completed"));
-  const ratings = averageRatings(scoreRows);
+  return averageRatings(scoreRows);
+}
 
+async function loadRatings(): Promise<Map<string, number>> {
+  const now = Date.now();
+  if (!ratingCache || now - ratingCache.at > CACHE_TTL_MS) {
+    const promise = queryRatings();
+    ratingCache = { at: now, promise };
+    promise.catch(() => {
+      if (ratingCache?.promise === promise) ratingCache = null;
+    });
+  }
+  return ratingCache.promise;
+}
+
+async function queryRatedPlayers(): Promise<RatedPlayer[]> {
+  const ratings = await loadRatings();
   const ratedIds = [...ratings.keys()];
+  // Names, photos, location and XP are read live so a new profile picture shows on the next visit.
   const rows = await db
     .select({
       userId: user.id,
@@ -296,19 +312,11 @@ async function queryRatedPlayers(): Promise<RatedPlayer[]> {
 }
 
 /**
- * Every rated player plus unrated players with XP, sorted by the ranking order. Cached in
- * memory for 60 s so switching scopes or searching doesn't re-scan the analysis table.
+ * Every rated player plus unrated players with XP, sorted by the ranking order.
+ * Shot averages are cached for 60 s; profile photos and names are always current.
  */
 export async function loadRatedPlayers(): Promise<RatedPlayer[]> {
-  const now = Date.now();
-  if (!cache || now - cache.at > CACHE_TTL_MS) {
-    const promise = queryRatedPlayers().then((list) => list.sort(comparePlayers));
-    cache = { at: now, promise };
-    promise.catch(() => {
-      if (cache?.promise === promise) cache = null;
-    });
-  }
-  return cache.promise;
+  return (await queryRatedPlayers()).sort(comparePlayers);
 }
 
 export async function getPlayerRanking(opts: {

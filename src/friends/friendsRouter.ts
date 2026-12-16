@@ -7,6 +7,7 @@ import {
   accept,
   cancel,
   decline,
+  friendCount,
   listFriends,
   listIncoming,
   mutualFriends,
@@ -125,6 +126,15 @@ router.get(
   "/",
   authed("list", async (_req, res, userId) => {
     res.json({ friends: await listFriends(userId) });
+  })
+);
+
+router.get(
+  "/count/:userId",
+  authed("friend count", async (req, res) => {
+    const other = param(req, "userId");
+    if (!other) return res.status(400).json({ error: "Invalid user" });
+    res.json({ count: await friendCount(other) });
   })
 );
 
