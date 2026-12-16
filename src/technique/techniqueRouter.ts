@@ -2523,6 +2523,13 @@ router.get('/analysis/:id/smart3d-ideal-pose', async (req, res) => {
         ?.shot_hypothesis
     const votedLabel = String(voted?.stroke_label ?? voted?.stroke_preset ?? wantedPreset ?? '').toLowerCase()
     const userIsLob = /lob/.test(votedLabel) || /lob/.test(String(wantedPreset ?? '').toLowerCase())
+    // What the player declared beats what retrieval guessed.
+    const sideText = String(wantedPreset ?? '').trim() ? String(wantedPreset).toLowerCase() : votedLabel
+    const userSide: 'backhand' | 'forehand' | null = /backhand/.test(sideText)
+      ? 'backhand'
+      : /forehand/.test(sideText)
+        ? 'forehand'
+        : null
 
     const neighborText = (n: {
       stroke_name?: string
@@ -2546,6 +2553,16 @@ router.get('/analysis/:id/smart3d-ideal-pose', async (req, res) => {
       }) ??
       (userIsLob
         ? neighbors.find((n) => n.train_sample_id && /lob/.test(neighborText(n)))
+        : undefined) ??
+      // No clip of this exact shot in the library: stay on the same side of the body. A backhand
+      // lob must not be paired with a forehand drive (different swing, stance and footwork).
+      (userSide
+        ? neighbors.find(
+            (n) =>
+              n.train_sample_id &&
+              neighborText(n).includes(userSide) &&
+              (!wantedView || String(n.view_profile ?? '').trim().toLowerCase() === wantedView)
+          ) ?? neighbors.find((n) => n.train_sample_id && neighborText(n).includes(userSide))
         : undefined) ??
       neighbors.find((n) => Boolean(n.train_sample_id))
     if (!topNeighbor?.train_sample_id) {
