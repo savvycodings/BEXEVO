@@ -92,6 +92,17 @@ function ttsTarget(locale: CoachLocale): TtsTarget {
 }
 
 /** Studio root (no /v1) for the main instance, used by the STT sidecar route. */
+// Printed once at startup so a deploy log shows which voice the running server will call.
+const voiceAtBoot = { en: ttsTarget("en"), es: ttsTarget("es") };
+console.log("[CoachCharacter] voice config", {
+  en: voiceAtBoot.en.baseUrl,
+  enModel: voiceAtBoot.en.model,
+  enVoice: voiceAtBoot.en.voice,
+  es: voiceAtBoot.es.baseUrl,
+  esModel: voiceAtBoot.es.model,
+  esVoice: voiceAtBoot.es.voice,
+});
+
 function mainStudioRoot(): string {
   const raw = trimBase(String(process.env.XEVO_LLM_BASE_URL ?? "").trim() || "http://127.0.0.1:8888/v1");
   return raw.replace(/\/v1$/, "");
@@ -239,6 +250,14 @@ router.post("/speech", async (req, res) => {
 
   const url = `${target.baseUrl}/audio/speech`;
   const key = ttsApiKey();
+  const started = Date.now();
+  console.log("[CoachCharacter] speech request", {
+    locale: target.locale,
+    chars: input.length,
+    url,
+    model: target.model,
+    voice: target.voice,
+  });
   try {
     const r = await undiciFetch(url, {
       method: "POST",
@@ -268,6 +287,7 @@ router.post("/speech", async (req, res) => {
     }
     const buf = Buffer.from(await r.arrayBuffer());
     const mimeType = r.headers.get("content-type")?.split(";")[0]?.trim() || "audio/wav";
+    console.log("[CoachCharacter] speech ok", { locale: target.locale, bytes: buf.length, ms: Date.now() - started });
     return res.json({ audioBase64: buf.toString("base64"), mimeType, locale: target.locale, voice: target.voice });
   } catch (e) {
     console.warn("[CoachCharacter] speech unavailable", {
