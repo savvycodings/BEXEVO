@@ -542,6 +542,18 @@ const DECLARED_SHOT_VIEWS = new Set([
   'deg45_left_side_left_camera',
 ])
 
+/** Open-court backhand lob only — the full-body hologram crop stays limited to this shot. */
+function isBackhandLobShot(metrics: Record<string, unknown>): boolean {
+  const shot = metrics.user_shot as { strokePreset?: string; shotLabel?: string } | undefined
+  const preset = String(shot?.strokePreset ?? '')
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .trim()
+  if (preset === 'backhand lob') return true
+  const label = String(shot?.shotLabel ?? '').toLowerCase()
+  return /\bbackhand\b/.test(label) && /\blob\b/.test(label) && !/wall|pared/.test(label)
+}
+
 function userShotFromAnalyzeBody(body: unknown): Record<string, string> | null {
   if (!body || typeof body !== 'object') return null
   const raw = (body as { userShot?: unknown }).userShot
@@ -5825,6 +5837,11 @@ router.post('/hologram', async (req, res) => {
       if (profileHand === 'left-handed') racketSide = 'LEFT'
       else if (profileHand === 'right-handed') racketSide = 'RIGHT'
     }
+    const backhandLob = isBackhandLobShot(metrics)
+    console.log('[Technique][hologram] still path', {
+      analysisId,
+      fullBodyCrop: backhandLob,
+    })
     void generateHologram({
       analysisId,
       videoPath,
@@ -5832,6 +5849,7 @@ router.post('/hologram', async (req, res) => {
       poseData: metrics.pose_data,
       fpsHint,
       racketSide,
+      fullBodyCrop: backhandLob,
     })
       .then(async (result) => {
         console.log('[Technique][hologram] done', { analysisId, image: result.image, elapsedMs: Date.now() - routeT0 })

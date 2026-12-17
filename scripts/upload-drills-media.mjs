@@ -85,15 +85,59 @@ const FILES = [
       'Remate plano__Flat smash/04-golpe-final-extras__final-shot-extras/video/Remate plano terminacion slomo.mp4'
     ),
   },
-  // Remate liftado / Topsin smash
+  // Drive de derecha / Forehand drive — final only for now
+  {
+    key: 'drive-derecha/04-final.mp4',
+    file: path.join(
+      ROOT,
+      'Drive de derecha__Forehand drive/04-golpe-final-extras__final-shot-extras/video/Golpe de derecha (Lado Izq).mp4'
+    ),
+  },
+  // Drive de revés / Backhand drive — primary, secondary, final (tertiary still missing)
+  {
+    key: 'drive-reves/01-primary.mp4',
+    file: path.join(
+      ROOT,
+      'Drive de reves__Backhand drive/01-primera-progresion__primary-progression/video/Golpe de reves progresion 1.mp4'
+    ),
+  },
+  {
+    key: 'drive-reves/02-secondary.mp4',
+    file: path.join(
+      ROOT,
+      'Drive de reves__Backhand drive/02-segunda-progresion__secondary-progression/video/Golpe de reves progresion 2.mp4'
+    ),
+  },
+  {
+    key: 'drive-reves/04-final.mp4',
+    file: path.join(
+      ROOT,
+      'Drive de reves__Backhand drive/04-golpe-final-extras__final-shot-extras/video/Golpe de Reves (Lado Izquierdo).mp4'
+    ),
+  },
+  // Remate liftado / Topspin smash — primary, secondary, final (tertiary still missing)
   {
     key: 'remate-liftado/01-primary.mp4',
     file: path.join(
       ROOT,
-      'Remate liftado__Topsin smash/01-primera-progresion__primary-progression/video/Remate liftado.mp4'
+      'Remate liftado__Topspin smash/01-primera-progresion__primary-progression/video/Remate liftado.mp4'
     ),
   },
-  // Volea de derecha / Forehand volley
+  {
+    key: 'remate-liftado/02-secondary.mp4',
+    file: path.join(
+      ROOT,
+      'Remate liftado__Topspin smash/02-segunda-progresion__secondary-progression/video/Remate liftado progresion 2.mp4'
+    ),
+  },
+  {
+    key: 'remate-liftado/04-final.mp4',
+    file: path.join(
+      ROOT,
+      'Remate liftado__Topspin smash/04-golpe-final-extras__final-shot-extras/video/Remate liftado.mp4'
+    ),
+  },
+  // Volea de derecha / Forehand volley — primary, secondary, tertiary (final still missing)
   {
     key: 'volea-derecha/01-primary.mp4',
     file: path.join(
@@ -101,7 +145,21 @@ const FILES = [
       'Volea de derecha__Forehand volley/01-primera-progresion__primary-progression/video/Muestra sin pala.mp4'
     ),
   },
-  // Volea de revés (cortada) / Backhand volley (slice)
+  {
+    key: 'volea-derecha/02-secondary.mp4',
+    file: path.join(
+      ROOT,
+      'Volea de derecha__Forehand volley/02-segunda-progresion__secondary-progression/video/Volea de derecha progresion 2.mp4'
+    ),
+  },
+  {
+    key: 'volea-derecha/03-tertiary.mp4',
+    file: path.join(
+      ROOT,
+      'Volea de derecha__Forehand volley/03-tercera-progresion__tertiary-progression/video/Volea de derecha progresion 3.mp4'
+    ),
+  },
+  // Volea de revés (cortada) / Backhand volley (slice) — primary, secondary, final (tertiary still missing)
   {
     key: 'volea-reves/01-primary.mp4',
     file: path.join(
@@ -109,7 +167,21 @@ const FILES = [
       'Volea de reves (cortada)__Backhand volley (slice)/01-primera-progresion__primary-progression/video/Entreno manos juntas.mp4'
     ),
   },
-  // Bote pronto / Early bounce — primary + secondary only
+  {
+    key: 'volea-reves/02-secondary.mp4',
+    file: path.join(
+      ROOT,
+      'Volea de reves (cortada)__Backhand volley (slice)/02-segunda-progresion__secondary-progression/video/Volea de reves progresion 2.mp4'
+    ),
+  },
+  {
+    key: 'volea-reves/04-final.mp4',
+    file: path.join(
+      ROOT,
+      'Volea de reves (cortada)__Backhand volley (slice)/04-golpe-final-extras__final-shot-extras/video/Volea de reves final.mp4'
+    ),
+  },
+  // Bote pronto / Early bounce — primary, secondary, final (tertiary still missing)
   {
     key: 'bote-pronto/01-primary.mp4',
     file: path.join(
@@ -124,7 +196,36 @@ const FILES = [
       'Bote pronto__Early bounce/02-segunda-progresion__secondary-progression/video/Bote pronto 2da progresion.mp4'
     ),
   },
-  // Saques / Serves — final only (left side of the court)
+  {
+    key: 'bote-pronto/04-final.mp4',
+    file: path.join(
+      ROOT,
+      'Bote pronto__Early bounce/04-golpe-final-extras__final-shot-extras/video/Bote pronto final.mp4'
+    ),
+  },
+  // Saques / Serves — primary (+ front angle chooser), secondary, final (tertiary still missing)
+  // Skip Saque progresion 2.2 — alternate take, ~128MB, not used in the app.
+  {
+    key: 'saques/01-primary.mp4',
+    file: path.join(
+      ROOT,
+      'Saques__Serves/01-primera-progresion__primary-progression/video/Saque Progresion 1.mp4'
+    ),
+  },
+  {
+    key: 'saques/01-primary-front.mp4',
+    file: path.join(
+      ROOT,
+      'Saques__Serves/01-primera-progresion__primary-progression/video/Saque Progresion 1 de frente.mp4'
+    ),
+  },
+  {
+    key: 'saques/02-secondary.mp4',
+    file: path.join(
+      ROOT,
+      'Saques__Serves/02-segunda-progresion__secondary-progression/video/Saque Progresion 2.mp4'
+    ),
+  },
   {
     key: 'saques/04-final.mp4',
     file: path.join(
@@ -155,12 +256,19 @@ const FILES = [
       'Globo de pared derecha__Forehand lob off the wall/01-primera-progresion__primary-progression/video/Globo de pared Derecha (Lado izquierdo de la pista).mp4'
     ),
   },
-  // Globo de revés sin pared / Backhand lob — primary only
+  // Globo de revés sin pared / Backhand lob — primary + final (secondary/tertiary still missing)
   {
     key: 'globo-reves/01-primary.mp4',
     file: path.join(
       ROOT,
       'Globo de reves__Backhand lob/01-primera-progresion__primary-progression/video/Globo de reves sin pared lado Izq de la pista.mp4'
+    ),
+  },
+  {
+    key: 'globo-reves/04-final.mp4',
+    file: path.join(
+      ROOT,
+      'Globo de reves__Backhand lob/04-golpe-final-extras__final-shot-extras/video/Globo de reves lado izquierdo final.mp4'
     ),
   },
   // Chiquita con pared — primary only
@@ -194,12 +302,19 @@ const FILES = [
       'Globo de pared reves__Backhand lob off the wall/01-primera-progresion__primary-progression/video/Globo de pared Reves (Lado derecho de la pista).mp4'
     ),
   },
-  // Lado derecho, lateral fondo — primary only
+  // Forehand off the wall (side and back) — primary + final (secondary/tertiary still missing)
   {
     key: 'lateral-fondo-derecha/01-primary.mp4',
     file: path.join(
       ROOT,
       'Lado derecho lateral fondo__Right side side-to-back wall/01-primera-progresion__primary-progression/video/Lado derercho, lateral fondo.mp4'
+    ),
+  },
+  {
+    key: 'lateral-fondo-derecha/04-final.mp4',
+    file: path.join(
+      ROOT,
+      'Lado derecho lateral fondo__Right side side-to-back wall/04-golpe-final-extras__final-shot-extras/video/Golpe de derecha con pared.mp4'
     ),
   },
 ]

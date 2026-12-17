@@ -1004,6 +1004,11 @@ export async function generateHologram(opts: {
   fpsHint?: number
   /** Hitting side so elbow/wrist/racket cells prefer the racket arm. */
   racketSide?: 'LEFT' | 'RIGHT' | null
+  /**
+   * Backhand lob only. Skip the 3×3 board and send the single full-body crop so
+   * Nano Banana keeps the arms-out pose. Every other shot stays on the board.
+   */
+  fullBodyCrop?: boolean
 }): Promise<HologramResult> {
   if (!fs.existsSync(opts.videoPath)) throw new HologramError(404, 'Video file missing on server')
   const raw =
@@ -1027,14 +1032,13 @@ export async function generateHologram(opts: {
     ? pickPoseLandmarksForHologram(opts.poseData, opts.moment, opts.fpsHint)
     : null
 
-  // Default: send Nano Banana the single full-body contact crop so it keeps the player's
-  // pose (lob arms-out, etc.). The 3×3 board helped part close-ups but the model often
-  // invents a new swing when restyling nine panels — Smart 3D then shows that wrong pose.
-  // Set HOLOGRAM_USE_GRID=1 to opt back into the board. Part zooms still come from
-  // cropPartsFromHologramKeypoints on the full-body hologram below.
-  // Comfy always uses the single crop (its workflows are not board-aware).
+  // Other shots: 3×3 contact board (the path they used before the lob pose fix).
+  // Backhand lob: one full-body crop so the arms-out pose is not rewritten.
+  // HOLOGRAM_USE_GRID=0 forces the single crop for every shot. Comfy is never board-aware.
+  const gridEnv = process.env.HOLOGRAM_USE_GRID?.trim()
   const useGrid =
-    process.env.HOLOGRAM_USE_GRID?.trim() === '1' &&
+    opts.fullBodyCrop !== true &&
+    gridEnv !== '0' &&
     Boolean(landmarks) &&
     (provider === 'openrouter' || provider === 'openai')
   let editInput = frame
