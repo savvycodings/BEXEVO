@@ -903,10 +903,20 @@ function clipHeading(a: CoachAnalysisFacts): string {
   }
 }
 
+/** Same wording the app shows next to a score (keep in sync with app/src/lib/techniqueScoreBand.ts). */
+function scoreBandWord(score: number): string {
+  const s = Math.round(Math.min(100, Math.max(0, score)));
+  if (s >= 90) return "excellent technique";
+  if (s >= 80) return "strong technique";
+  if (s >= 70) return "solid foundation";
+  if (s >= 50) return "developing";
+  return "getting started";
+}
+
 function pushAnalysisLines(lines: string[], a: CoachAnalysisFacts, heading: string) {
   const shot = a.shotName ? ` (${a.shotName})` : "";
   lines.push(`${heading}${shot}, taken ${a.createdAt.slice(0, 10)}:`);
-  if (a.score != null) lines.push(`- Overall score: ${a.score}/100${a.rating ? ` (${a.rating})` : ""}.`);
+  if (a.score != null) lines.push(`- Overall score: ${a.score}/100 (${scoreBandWord(a.score)}).`);
   const b = a.breakdown;
   const parts = [
     b.technique != null ? `technique ${b.technique}` : null,
