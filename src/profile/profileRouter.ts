@@ -12,6 +12,7 @@ import {
   userProfile,
   userProfileMedia,
   coachStudent,
+  coachStudentInvite,
   coachVideoReview,
   techniqueAnalysis,
   userNotification,
@@ -1255,6 +1256,37 @@ router.get("/coach-students", async (req, res) => {
       }
     }
 
+    const unreadStudentIds = new Set<string>();
+    const chats = await db
+      .select({
+        id: coachStudentChat.id,
+        coachStudentId: coachStudentChat.coachStudentId,
+        lastMessageAt: coachStudentChat.lastMessageAt,
+        coachLastReadAt: coachStudentChat.coachLastReadAt,
+      })
+      .from(coachStudentChat)
+      .where(
+        inArray(
+          coachStudentChat.coachStudentId,
+          links.map((link) => link.id)
+        )
+      );
+    const studentByLink = new Map(links.map((link) => [link.id, link.studentUserId]));
+    for (const chat of chats) {
+      if (!chat.lastMessageAt) continue;
+      if (chat.coachLastReadAt && chat.lastMessageAt <= chat.coachLastReadAt) continue;
+      const latest = await db
+        .select({ senderUserId: coachStudentChatMessage.senderUserId })
+        .from(coachStudentChatMessage)
+        .where(eq(coachStudentChatMessage.chatId, chat.id))
+        .orderBy(desc(coachStudentChatMessage.createdAt))
+        .limit(1);
+      const studentUserId = studentByLink.get(chat.coachStudentId);
+      if (studentUserId && latest[0]?.senderUserId === studentUserId) {
+        unreadStudentIds.add(studentUserId);
+      }
+    }
+
     const now = new Date();
     const dayUtc = now.getUTCDay();
     const diffToMonday = (dayUtc + 6) % 7;
@@ -1331,6 +1363,7 @@ router.get("/coach-students", async (req, res) => {
         areaLocation: r.areaLocation?.trim() || null,
         coachStudentRole: normalizeCoachStudentRole(r.coachStudentRole),
         pendingCoachReviewId: pendingByStudent.get(r.id) ?? null,
+        hasUnreadMessage: unreadStudentIds.has(r.id),
       })),
     });
   } catch (e: any) {
@@ -1357,22 +1390,77 @@ router.get("/student-coaches", async (req, res) => {
         id: user.id,
         name: user.name,
         image: user.image,
+        coachStudentRole: userProfile.coachStudentRole,
       })
       .from(user)
+      .leftJoin(userProfile, eq(userProfile.userId, user.id))
       .where(inArray(user.id, coachIds));
 
     return res.json({
-      coaches: rows.map((r) => ({
-        id: r.id,
-        name: r.name,
-        image: r.image ?? null,
-      })),
+      coaches: rows
+        .filter((r) => normalizeCoachStudentRole(r.coachStudentRole) === "coach")
+        .map((r) => ({
+          id: r.id,
+          name: r.name,
+          image: r.image ?? null,
+        })),
     });
   } catch (e: any) {
     console.error("[Profile] student-coaches GET error", e);
     return res.status(500).json({ error: "Failed to load coaches" });
   }
 });
+
+let coachStudentInviteTableReady: Promise<void> | null = null;
+
+/** Local DBs may lag migrations — create the invite table once if missing. */
+function ensureCoachStudentInviteTable(): Promise<void> {
+  if (!coachStudentInviteTableReady) {
+    coachStudentInviteTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS "coach_student_invite" (
+          "id" text PRIMARY KEY NOT NULL,
+          "coachUserId" text NOT NULL REFERENCES "user"("id") ON DELETE cascade,
+          "studentUserId" text NOT NULL REFERENCES "user"("id") ON DELETE cascade,
+          "status" text DEFAULT 'pending' NOT NULL,
+          "createdAt" timestamp DEFAULT now() NOT NULL,
+          "respondedAt" timestamp
+        )
+      `);
+      await db.execute(sql`
+        CREATE UNIQUE INDEX IF NOT EXISTS "coach_student_invite_pair_idx"
+          ON "coach_student_invite" ("coachUserId", "studentUserId")
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS "coach_student_invite_student_idx"
+          ON "coach_student_invite" ("studentUserId", "status")
+      `);
+    })().catch((e) => {
+      coachStudentInviteTableReady = null;
+      throw e;
+    });
+  }
+  return coachStudentInviteTableReady;
+}
+
+async function userDisplayName(userId: string): Promise<string> {
+  const row = await db.query.user.findFirst({
+    where: (u, { eq: _eq }) => _eq(u.id, userId),
+  });
+  return row?.name?.trim() || "A player";
+}
+
+async function currentCoachForStudent(studentUserId: string): Promise<{ id: string; name: string } | null> {
+  const links = await db.query.coachStudent.findMany({
+    where: (cs, { eq: _eq }) => _eq(cs.studentUserId, studentUserId),
+  });
+  for (const link of links) {
+    const role = await getCoachStudentRole(link.coachUserId);
+    if (role !== "coach") continue;
+    return { id: link.coachUserId, name: await userDisplayName(link.coachUserId) };
+  }
+  return null;
+}
 
 router.post("/coach-students", async (req, res) => {
   try {
@@ -1395,11 +1483,125 @@ router.post("/coach-students", async (req, res) => {
     });
     if (!student) return res.status(404).json({ error: "Student not found" });
 
+    const existingLink = await db.query.coachStudent.findFirst({
+      where: (cs, { and: _and, eq: _eq }) =>
+        _and(_eq(cs.coachUserId, coachUserId), _eq(cs.studentUserId, studentUserId)),
+    });
+    if (existingLink) {
+      return res.status(409).json({ error: "This user is already your student" });
+    }
+
+    await ensureCoachStudentInviteTable();
+
+    const existingInvite = await db.query.coachStudentInvite.findFirst({
+      where: (inv, { and: _and, eq: _eq }) =>
+        _and(_eq(inv.coachUserId, coachUserId), _eq(inv.studentUserId, studentUserId)),
+    });
+
+    const inviteId = existingInvite?.id ?? randomUUID();
+    if (existingInvite) {
+      await db
+        .update(coachStudentInvite)
+        .set({ status: "pending", respondedAt: null, createdAt: new Date() })
+        .where(eq(coachStudentInvite.id, existingInvite.id));
+    } else {
+      await db.insert(coachStudentInvite).values({
+        id: inviteId,
+        coachUserId,
+        studentUserId,
+        status: "pending",
+      });
+    }
+
+    const coachName = await userDisplayName(coachUserId);
+    await db.insert(userNotification).values({
+      id: randomUUID(),
+      userId: studentUserId,
+      kind: "coach_invite",
+      title: `${coachName} wants to be your coach`,
+      body: null,
+      refType: "coach_student_invite",
+      refId: inviteId,
+    });
+
+    return res.json({ ok: true, inviteId, pending: true });
+  } catch (e: any) {
+    console.error("[Profile] coach-students POST error", e);
+    return res.status(500).json({ error: "Failed to invite student" });
+  }
+});
+
+router.get("/coach-student-invites/:inviteId", async (req, res) => {
+  try {
+    const userId = await resolveUserId(req);
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+
+    await ensureCoachStudentInviteTable();
+    const inviteId = String(req.params.inviteId || "").trim();
+    if (!inviteId) return res.status(400).json({ error: "inviteId is required" });
+
+    const invite = await db.query.coachStudentInvite.findFirst({
+      where: (inv, { eq: _eq }) => _eq(inv.id, inviteId),
+    });
+    if (!invite) return res.status(404).json({ error: "Invitation not found" });
+    if (invite.studentUserId !== userId && invite.coachUserId !== userId) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+
+    const currentCoach = await currentCoachForStudent(invite.studentUserId);
+    return res.json({
+      invite: {
+        id: invite.id,
+        status: invite.status,
+        coachUserId: invite.coachUserId,
+        coachName: await userDisplayName(invite.coachUserId),
+        studentUserId: invite.studentUserId,
+        currentCoachId: currentCoach?.id ?? null,
+        currentCoachName: currentCoach && currentCoach.id !== invite.coachUserId ? currentCoach.name : null,
+      },
+    });
+  } catch (e: any) {
+    console.error("[Profile] coach-student-invite GET error", e);
+    return res.status(500).json({ error: "Failed to load invitation" });
+  }
+});
+
+router.post("/coach-student-invites/:inviteId/accept", async (req, res) => {
+  try {
+    const studentUserId = await resolveUserId(req);
+    if (!studentUserId) return res.status(401).json({ error: "Unauthorized" });
+
+    await ensureCoachStudentInviteTable();
+    const inviteId = String(req.params.inviteId || "").trim();
+    if (!inviteId) return res.status(400).json({ error: "inviteId is required" });
+
+    const invite = await db.query.coachStudentInvite.findFirst({
+      where: (inv, { eq: _eq }) => _eq(inv.id, inviteId),
+    });
+    if (!invite || invite.studentUserId !== studentUserId) {
+      return res.status(404).json({ error: "Invitation not found" });
+    }
+    if (invite.status !== "pending") {
+      return res.status(409).json({ error: "This invitation is no longer pending" });
+    }
+
+    const coachRole = await getCoachStudentRole(invite.coachUserId);
+    if (coachRole !== "coach") {
+      return res.status(409).json({ error: "This user is no longer a coach" });
+    }
+
+    const previousLinks = await db.query.coachStudent.findMany({
+      where: (cs, { eq: _eq }) => _eq(cs.studentUserId, studentUserId),
+    });
+    if (previousLinks.length > 0) {
+      await db.delete(coachStudent).where(eq(coachStudent.studentUserId, studentUserId));
+    }
+
     await db
       .insert(coachStudent)
       .values({
         id: randomUUID(),
-        coachUserId,
+        coachUserId: invite.coachUserId,
         studentUserId,
       })
       .onConflictDoNothing();
@@ -1409,14 +1611,77 @@ router.post("/coach-students", async (req, res) => {
       await setCoachStudentRole(studentUserId, "student");
     }
 
+    const now = new Date();
+    await db
+      .update(coachStudentInvite)
+      .set({ status: "accepted", respondedAt: now })
+      .where(eq(coachStudentInvite.id, invite.id));
+
+    await db
+      .update(coachStudentInvite)
+      .set({ status: "declined", respondedAt: now })
+      .where(
+        and(
+          eq(coachStudentInvite.studentUserId, studentUserId),
+          eq(coachStudentInvite.status, "pending")
+        )
+      );
+
+    const studentName = await userDisplayName(studentUserId);
+    await db.insert(userNotification).values({
+      id: randomUUID(),
+      userId: invite.coachUserId,
+      kind: "coach_invite_accepted",
+      title: `${studentName} accepted your coach invitation`,
+      body: null,
+      refType: "user",
+      refId: studentUserId,
+    });
+
     void onFriendLinked(studentUserId).catch((err) => {
       console.error("[Gamification] friend link hook failed", err);
     });
 
+    return res.json({ ok: true, coachUserId: invite.coachUserId });
+  } catch (e: any) {
+    console.error("[Profile] coach-student-invite accept error", e);
+    return res.status(500).json({ error: "Failed to accept invitation" });
+  }
+});
+
+router.delete("/coach-students/:studentUserId", async (req, res) => {
+  try {
+    const coachUserId = await resolveUserId(req);
+    if (!coachUserId) return res.status(401).json({ error: "Unauthorized" });
+
+    const role = await getCoachStudentRole(coachUserId);
+    if (role !== "coach") {
+      return res.status(403).json({ error: "Only coaches can remove students" });
+    }
+
+    const studentUserId = String(req.params.studentUserId || "").trim();
+    if (!studentUserId) return res.status(400).json({ error: "studentUserId is required" });
+
+    const link = await db.query.coachStudent.findFirst({
+      where: (cs, { and: _and, eq: _eq }) =>
+        _and(_eq(cs.coachUserId, coachUserId), _eq(cs.studentUserId, studentUserId)),
+    });
+    if (!link) return res.status(404).json({ error: "This user is not in your student list" });
+
+    await db.delete(coachStudent).where(eq(coachStudent.id, link.id));
+
+    const studentRole = await getCoachStudentRole(studentUserId);
+    if (studentRole === "student") {
+      const remaining = await db.query.coachStudent.findFirst({
+        where: (cs, { eq: _eq }) => _eq(cs.studentUserId, studentUserId),
+      });
+      if (!remaining) await setCoachStudentRole(studentUserId, "none");
+    }
+
     return res.json({ ok: true });
   } catch (e: any) {
-    console.error("[Profile] coach-students POST error", e);
-    return res.status(500).json({ error: "Failed to add student" });
+    console.error("[Profile] coach-students DELETE error", e);
+    return res.status(500).json({ error: "Failed to remove student" });
   }
 });
 
@@ -1496,6 +1761,21 @@ router.post("/admin-revoke-coach", async (req, res) => {
     const currentRole = await getCoachStudentRole(targetUserId);
     if (currentRole !== "coach") {
       return res.status(400).json({ error: "User is not a coach" });
+    }
+
+    const coachedLinks = await db.query.coachStudent.findMany({
+      where: (cs, { eq: _eq }) => _eq(cs.coachUserId, targetUserId),
+    });
+    if (coachedLinks.length > 0) {
+      await db.delete(coachStudent).where(eq(coachStudent.coachUserId, targetUserId));
+      for (const link of coachedLinks) {
+        const remaining = await db.query.coachStudent.findFirst({
+          where: (cs, { eq: _eq }) => _eq(cs.studentUserId, link.studentUserId),
+        });
+        if (!remaining && (await getCoachStudentRole(link.studentUserId)) === "student") {
+          await setCoachStudentRole(link.studentUserId, "none");
+        }
+      }
     }
 
     const studentLink = await db.query.coachStudent.findFirst({
@@ -1648,6 +1928,15 @@ router.get("/coach-student-chat/:peerUserId/messages", async (req, res) => {
       .limit(200);
 
     const chronological = [...rows].reverse().map((row) => serializeChatMessage(row));
+    const readAt = new Date();
+    await db
+      .update(coachStudentChat)
+      .set(
+        link.coachUserId === requesterId
+          ? { coachLastReadAt: readAt, updatedAt: readAt }
+          : { studentLastReadAt: readAt, updatedAt: readAt }
+      )
+      .where(eq(coachStudentChat.id, chatId));
     const [peerOnline, myOnline] = await Promise.all([
       readChatOnline(peerUserId),
       readChatOnline(requesterId),

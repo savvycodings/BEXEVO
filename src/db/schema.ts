@@ -374,6 +374,27 @@ export const coachStudent = pgTable(
   ]
 );
 
+/** Pending coach → student invitation. The roster row is created only after the student accepts. */
+export const coachStudentInvite = pgTable(
+  "coach_student_invite",
+  {
+    id: text("id").primaryKey(),
+    coachUserId: text("coachUserId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    studentUserId: text("studentUserId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    status: text("status").notNull().default("pending"),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    respondedAt: timestamp("respondedAt"),
+  },
+  (table) => [
+    uniqueIndex("coach_student_invite_pair_idx").on(table.coachUserId, table.studentUserId),
+    index("coach_student_invite_student_idx").on(table.studentUserId, table.status),
+  ]
+);
+
 /**
  * Private 1:1 chat thread for a single coach–student roster row (not broadcast).
  * Create a row when the pair is linked or on first message. Weekly score rings in the UI

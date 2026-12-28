@@ -748,6 +748,102 @@ router.get("/submissions", async (req, res) => {
   }
 });
 
+/** Student: videos sent to their coach, with review comments and scores. */
+router.get("/my-reviews", async (req, res) => {
+  try {
+    const studentUserId = await resolveUserId(req);
+    if (!studentUserId) return res.status(401).json({ error: "Unauthorized" });
+
+    const coachUserId = String(req.query?.coachUserId || "").trim();
+    const reviews = await db.query.coachVideoReview.findMany({
+      where: (r, { and: _and, eq: _eq }) =>
+        coachUserId
+          ? _and(_eq(r.studentUserId, studentUserId), _eq(r.coachUserId, coachUserId))
+          : _eq(r.studentUserId, studentUserId),
+      orderBy: (r, { desc: _desc }) => [_desc(r.createdAt)],
+    });
+    if (reviews.length === 0) return res.json({ reviews: [] });
+
+    const analysisIds = Array.from(
+      new Set(reviews.map((r) => r.techniqueAnalysisId).filter((id): id is string => !!id))
+    );
+    const videoIds = Array.from(new Set(reviews.map((r) => r.techniqueVideoId)));
+    const analysesById = new Map<string, typeof techniqueAnalysis.$inferSelect>();
+    const analysesByVideoId = new Map<string, typeof techniqueAnalysis.$inferSelect>();
+
+    if (analysisIds.length > 0) {
+      const rows = await db.query.techniqueAnalysis.findMany({
+        where: (a, { inArray: _inArray }) => _inArray(a.id, analysisIds),
+      });
+      for (const a of rows) {
+        analysesById.set(a.id, a);
+        analysesByVideoId.set(a.techniqueVideoId, a);
+      }
+    }
+    if (videoIds.length > 0) {
+      const extra = await db.query.techniqueAnalysis.findMany({
+        where: (a, { and: _and, eq: _eq, inArray: _inArray }) =>
+          _and(_eq(a.userId, studentUserId), _inArray(a.techniqueVideoId, videoIds)),
+        orderBy: (a, { desc: _desc }) => [_desc(a.createdAt)],
+      });
+      for (const a of extra) {
+        if (!analysesById.has(a.id)) analysesById.set(a.id, a);
+        if (!analysesByVideoId.has(a.techniqueVideoId)) analysesByVideoId.set(a.techniqueVideoId, a);
+      }
+    }
+
+    const reviewIds = reviews.map((r) => r.id);
+    const annotationRows = await db.query.coachReviewAnnotation.findMany({
+      where: (a, { inArray: _inArray }) => _inArray(a.reviewId, reviewIds),
+    });
+    const commentCountByReview = new Map<string, number>();
+    for (const ann of annotationRows) {
+      commentCountByReview.set(ann.reviewId, (commentCountByReview.get(ann.reviewId) ?? 0) + 1);
+    }
+
+    const rowsAsc = [...reviews]
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      .map((r) => {
+        const analysis =
+          (r.techniqueAnalysisId ? analysesById.get(r.techniqueAnalysisId) : null) ??
+          analysesByVideoId.get(r.techniqueVideoId) ??
+          null;
+        const ai = (analysis?.metrics as Record<string, unknown> | null | undefined)
+          ?.ai_analysis as Record<string, unknown> | undefined;
+        const annotationCount = commentCountByReview.get(r.id) ?? 0;
+        const { goodCount, badCount } = commentTonesForReview(r.coachMarksJson, annotationCount);
+        return {
+          reviewId: r.id,
+          status: r.status,
+          videoPath: `/technique/video/${r.techniqueVideoId}`,
+          title: deriveShotLabelFromAnalysis(analysis)?.trim() || "Technique",
+          score: headlineScoreFromAnalysis(ai),
+          lastScore: null as number | null,
+          commentCount: goodCount + badCount,
+          goodCommentCount: goodCount,
+          badCommentCount: badCount,
+          createdAt: r.createdAt.toISOString(),
+        };
+      });
+
+    let prevScore: number | null = null;
+    for (const row of rowsAsc) {
+      row.lastScore = prevScore;
+      if (typeof row.score === "number") prevScore = row.score;
+    }
+
+    const visible = rowsAsc.reverse().filter((row) => {
+      const untitled = !row.title || row.title === "Technique";
+      return !(untitled && row.score == null && row.commentCount <= 0);
+    });
+
+    return res.json({ reviews: visible });
+  } catch (e: any) {
+    console.error("[Coach] my-reviews error", e);
+    return res.status(500).json({ error: "Failed to load coach reviews" });
+  }
+});
+
 /** Student profile — uploads list for one linked student (student sends + coach-sent videos). */
 router.get("/students/:studentUserId/uploads", async (req, res) => {
   try {

@@ -790,6 +790,16 @@ function preservedOrbitFields(
   }
 }
 
+/** Owner, or a coach linked to that student, may read an analysis. */
+async function canReadTechniqueAnalysis(requesterId: string, analysisUserId: string): Promise<boolean> {
+  if (requesterId === analysisUserId) return true
+  const link = await db.query.coachStudent.findFirst({
+    where: (cs, { and: _and, eq: _eq }) =>
+      _and(_eq(cs.coachUserId, requesterId), _eq(cs.studentUserId, analysisUserId)),
+  })
+  return !!link
+}
+
 async function resolveUserId(req: express.Request): Promise<string | null> {
   const authSession = await auth.api
     .getSession({
@@ -2256,18 +2266,17 @@ router.get('/analysis/:id', async (req, res) => {
     }
 
     const analysis = await db.query.techniqueAnalysis.findFirst({
-      where: (ta, { and, eq: _eq }) =>
-        and(_eq(ta.id, id), _eq(ta.userId, userId)),
+      where: (ta, { eq: _eq }) => _eq(ta.id, id),
     })
 
-    if (!analysis) {
+    if (!analysis || !(await canReadTechniqueAnalysis(userId, analysis.userId))) {
       return res.status(404).json({ error: 'Analysis not found' })
     }
 
     const reviewRows = await db.query.coachVideoReview.findMany({
       where: (r, { and: _and, eq: _eq }) =>
         _and(
-          _eq(r.studentUserId, userId),
+          _eq(r.studentUserId, analysis.userId),
           _eq(r.techniqueVideoId, analysis.techniqueVideoId)
         ),
       orderBy: (r, { desc: _desc }) => [_desc(r.createdAt)],
@@ -2345,10 +2354,9 @@ router.get('/analysis/:id/pose-overlay', async (req, res) => {
       return res.status(400).json({ error: 'Missing analysis id' })
     }
     const analysis = await db.query.techniqueAnalysis.findFirst({
-      where: (ta, { and, eq: _eq }) =>
-        and(_eq(ta.id, id), _eq(ta.userId, userId)),
+      where: (ta, { eq: _eq }) => _eq(ta.id, id),
     })
-    if (!analysis) {
+    if (!analysis || !(await canReadTechniqueAnalysis(userId, analysis.userId))) {
       return res.status(404).json({ error: 'Analysis not found' })
     }
     const metricsObj = (analysis.metrics ?? {}) as Record<string, unknown>
@@ -2392,9 +2400,11 @@ router.get('/analysis/:id/joints', async (req, res) => {
     const userId = await resolveUserId(req)
     if (!userId) return res.status(401).json({ error: 'Unauthorized' })
     const analysis = await db.query.techniqueAnalysis.findFirst({
-      where: (ta, { and, eq: _eq }) => and(_eq(ta.id, req.params.id), _eq(ta.userId, userId)),
+      where: (ta, { eq: _eq }) => _eq(ta.id, req.params.id),
     })
-    if (!analysis) return res.status(404).json({ error: 'Analysis not found' })
+    if (!analysis || !(await canReadTechniqueAnalysis(userId, analysis.userId))) {
+      return res.status(404).json({ error: 'Analysis not found' })
+    }
 
     const metrics = (analysis.metrics ?? {}) as Record<string, unknown>
     const poseRows = Array.isArray(metrics.pose_data)
