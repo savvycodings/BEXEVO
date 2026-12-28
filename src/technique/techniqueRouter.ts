@@ -2551,7 +2551,7 @@ router.get('/analysis/:id/smart3d-ideal-pose', async (req, res) => {
       `${n.stroke_label ?? ''} ${n.stroke_name ?? ''} ${n.stroke_preset ?? ''}`.toLowerCase()
 
     // Prefer same preset+view, then same preset, then same-family lob, then any pose.
-    const topNeighbor =
+    const firstNeighbor =
       neighbors.find((n) => {
         if (!n.train_sample_id) return false
         if (wantedPreset && n.stroke_preset !== wantedPreset) return false
@@ -2577,12 +2577,34 @@ router.get('/analysis/:id/smart3d-ideal-pose', async (req, res) => {
           ) ?? neighbors.find((n) => n.train_sample_id && neighborText(n).includes(userSide))
         : undefined) ??
       neighbors.find((n) => Boolean(n.train_sample_id))
-    if (!topNeighbor?.train_sample_id) {
+    if (!firstNeighbor?.train_sample_id) {
       return res.status(404).json({ error: 'No pro-library neighbour for this analysis' })
     }
 
-    const proSeq = await getTrainSamplePoseSequence(topNeighbor.train_sample_id)
-    const meta = await getTrainSampleImpactMeta(topNeighbor.train_sample_id)
+    // Some library clips lost the player: the body flips upside down or the racket
+    // arm vanishes through contact. Use the next clip of the same shot instead.
+    const firstText = neighborText(firstNeighbor)
+    const sameShot = neighbors.filter(
+      (n) =>
+        n.train_sample_id &&
+        n !== firstNeighbor &&
+        (firstNeighbor.stroke_preset
+          ? n.stroke_preset === firstNeighbor.stroke_preset
+          : neighborText(n) === firstText)
+    )
+    let topNeighbor = firstNeighbor
+    let proSeq = await getTrainSamplePoseSequence(firstNeighbor.train_sample_id)
+    let meta = await getTrainSampleImpactMeta(firstNeighbor.train_sample_id)
+    for (const alt of sameShot.slice(0, 3)) {
+      if (proPoseTracked(proSeq, meta?.impactFrame ?? null)) break
+      const altSeq = await getTrainSamplePoseSequence(alt.train_sample_id)
+      const altMeta = await getTrainSampleImpactMeta(alt.train_sample_id)
+      if (!altSeq?.length || !proPoseTracked(altSeq, altMeta?.impactFrame ?? null)) continue
+      topNeighbor = alt
+      proSeq = altSeq
+      meta = altMeta
+      break
+    }
     if (!proSeq?.length) {
       return res.status(404).json({ error: 'Pro pose sequence is empty' })
     }
@@ -2962,6 +2984,33 @@ router.get('/analysis/:id/correction-videos', async (req, res) => {
 /** Gemini image generation is heavy; parallel calls often fail with "fetch failed" / 429 — run sequentially. */
 const MAX_CONCURRENT_FRAMES = 1
 type PoseFrameRow = { frame: number; landmarks: FrameLandmarks }
+
+/**
+ * Whether a library clip kept the player tracked: shoulders stay above the hips,
+ * and the racket wrist (Ideal Form is right-handed) is seen around contact.
+ */
+function proPoseTracked(seq: TrainPoseFrame[] | null | undefined, impactFrame: number | null): boolean {
+  if (!seq?.length) return false
+  let inverted = 0
+  let wristVis = 0
+  let wristRows = 0
+  for (const row of seq) {
+    const raw = row as TrainPoseFrame & { frame?: number }
+    const lm = raw.landmarks ?? {}
+    const ls = lm.LEFT_SHOULDER
+    const rs = lm.RIGHT_SHOULDER
+    const lh = lm.LEFT_HIP
+    const rh = lm.RIGHT_HIP
+    if (ls && rs && lh && rh && ls.y + rs.y > lh.y + rh.y) inverted++
+    const frame = typeof raw.frame_idx === 'number' ? raw.frame_idx : raw.frame
+    if (impactFrame != null && typeof frame === 'number' && Math.abs(frame - impactFrame) <= 6) {
+      wristVis += lm.RIGHT_WRIST?.visibility ?? 0
+      wristRows++
+    }
+  }
+  if (inverted > seq.length * 0.03) return false
+  return wristRows === 0 || wristVis / wristRows >= 0.3
+}
 
 function frameIndexToMs(frame: number, fps: number): number {
   return (frame / fps) * 1000
