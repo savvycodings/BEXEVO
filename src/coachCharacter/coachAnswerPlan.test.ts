@@ -79,3 +79,17 @@ test("the best of the last five smashes is the featured clip", () => {
   assert.equal(plan.showVideo, true);
   assert.equal(plan.window?.limit, 5);
 });
+
+test("a follow-up does not rebuild the full shot readout", () => {
+  const plan = planAnswer("hey, just tell me more");
+  assert.equal(plan.family, "dialogue");
+  assert.equal(plan.showVideo, false);
+  assert.equal(plan.showScore, false);
+  assert.equal(plan.needsLibrary, false);
+});
+
+test("a greeting still stays a short spoken reply", () => {
+  const plan = planAnswer("hey");
+  assert.equal(plan.family, "dialogue");
+  assert.equal(plan.showVideo, false);
+});

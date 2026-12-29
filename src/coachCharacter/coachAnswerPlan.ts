@@ -87,7 +87,9 @@ const BIO =
   /\b(how\s+many\s+degrees|degrees?|rotat(e|ing|ion)|generating\s+enough\s+power|power|contact\s+point|kinetic\s+chain|racket\s+face|too\s+open|too\s+closed|weight\s+transfer|technique\s+breaks\s+down|exact\s+moment|elbow|shoulder|torso|wrist|knee|racket\s+(speed|moved)|ball[- ]contact|grados|rotaci[oó]n|potencia|cadena)\b/i;
 const MISTAKE =
   /\b(biggest\s+mistake|mistake\s+in\s+this\s+shot|which\s+mistake|causing\s+my|lose\s+balance|correct\s+first|needs?\s+work|technical\s+error|error\s+t[eé]cnico|qu[eé]\s+falla)\b/i;
-const GREETING = /^(hi|hey|hello|thanks|thank you|ok|okay|hola|gracias)\b/i;
+const GREETING = /^(hi|hey|hello|thanks|thank you|ok|okay|hola|gracias)[\s!.]*$/i;
+const FOLLOW_UP =
+  /\b(tell me more|more detail|go on|what else|explain more|say more|and then|dime m[aá]s|cu[eé]ntame m[aá]s|sigue)\b/i;
 
 const WORD_NUM: Record<string, number> = {
   a: 1,
@@ -381,6 +383,10 @@ export function planAnswer(message: string, locale: CoachPlanLocale = "en"): Ans
       shotQuery,
       theme,
     });
+  }
+
+  if (FOLLOW_UP.test(text)) {
+    return base({ family: "dialogue", needsLibrary: false, showVideo: false, shotQuery, theme });
   }
 
   if (GREETING.test(text) && text.length < 40) {

@@ -38,8 +38,10 @@ router.use(express.json({ limit: "15mb" }));
 
 const MAX_HISTORY = 12;
 const MAX_MESSAGE_CHARS = 800;
-const MAX_SPEECH_CHARS = 400;
+const MAX_SPEECH_CHARS = 220;
 const MAX_AUDIO_B64_CHARS = 12 * 1024 * 1024;
+const SPEECH_CACHE_MS = 120_000;
+const SPEECH_CACHE_MAX = 24;
 function trimBase(raw: string): string {
   return raw.replace(/\/+$/, "");
 }
@@ -138,7 +140,8 @@ function personaPrompt(summary: string | null): string {
   const lines = [
     "You are Joy, the cheerful padel coach character inside the Xevo app.",
     "You talk with a player about their AI-analyzed padel shots.",
-    "Reply in 1 to 3 short spoken sentences. Be warm, encouraging and concrete.",
+    "Reply in 1 to 2 short spoken sentences. Be warm, encouraging and concrete.",
+    "If the player asks for more, add one new concrete detail from the facts. Do not repeat the previous answer or restate the same score.",
     "Every reply is spoken aloud. Always answer, including when no video is attached and when the question is a training plan or a trend.",
     "No markdown, no lists, no emojis. Plain conversational text only.",
     "Answer in the same language the player writes in.",
@@ -191,6 +194,119 @@ function speechText(raw: string): string {
   return (end > 80 ? cut.slice(0, end + 1) : cut).trim();
 }
 
+type SpeechPart = "lead" | "rest" | "full";
+type SpeechAudio = { audioBase64: string; mimeType: string; restText?: string };
+
+const speechCache = new Map<string, { at: number; promise: Promise<SpeechAudio | null> }>();
+
+function splitLeadAndRest(text: string): { lead: string; rest: string } {
+  const match = text.match(/^(.+?[.!?])(?:\s+|$)([\s\S]*)$/);
+  if (!match) return { lead: text, rest: "" };
+  const lead = match[1]!.trim();
+  const rest = (match[2] || "").trim();
+  if (!rest || lead.length < 18) return { lead: text, rest: "" };
+  return { lead, rest };
+}
+
+function readSpeechPart(raw: unknown): SpeechPart {
+  return raw === "lead" || raw === "rest" ? raw : "full";
+}
+
+function pruneSpeechCache() {
+  const now = Date.now();
+  for (const [key, entry] of speechCache) {
+    if (now - entry.at > SPEECH_CACHE_MS) speechCache.delete(key);
+  }
+  while (speechCache.size > SPEECH_CACHE_MAX) {
+    const oldest = speechCache.keys().next().value;
+    if (!oldest) break;
+    speechCache.delete(oldest);
+  }
+}
+
+async function synthesizeSpeech(input: string, locale: CoachLocale): Promise<SpeechAudio | null> {
+  const target = ttsTarget(locale);
+  const url = `${target.baseUrl}/audio/speech`;
+  const key = ttsApiKey();
+  const started = Date.now();
+  console.log("[CoachCharacter] speech request", {
+    locale: target.locale,
+    chars: input.length,
+    url,
+    model: target.model,
+    voice: target.voice,
+  });
+  const post = (responseFormat: "mp3" | "wav") =>
+    undiciFetch(url, {
+      method: "POST",
+      headers: withNgrokHeaders(url, {
+        "Content-Type": "application/json",
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
+      }),
+      body: JSON.stringify({
+        input,
+        model: target.model,
+        voice: target.voice,
+        language: target.language,
+        response_format: responseFormat,
+      }),
+      dispatcher: new Agent({ headersTimeout: 90_000, bodyTimeout: 90_000, connectTimeout: 5_000 }),
+    });
+  try {
+    let r = await post("mp3");
+    if (!r.ok) r = await post("wav");
+    if (!r.ok) {
+      const detail = (await r.text()).slice(0, 200);
+      console.warn("[CoachCharacter] speech HTTP error", {
+        status: r.status,
+        detail,
+        locale: target.locale,
+        model: target.model,
+        voice: target.voice,
+      });
+      return null;
+    }
+    const buf = Buffer.from(await r.arrayBuffer());
+    const mimeType = r.headers.get("content-type")?.split(";")[0]?.trim() || "audio/mpeg";
+    console.log("[CoachCharacter] speech ok", {
+      locale: target.locale,
+      bytes: buf.length,
+      mimeType,
+      ms: Date.now() - started,
+    });
+    return { audioBase64: buf.toString("base64"), mimeType };
+  } catch (e) {
+    console.warn("[CoachCharacter] speech unavailable", {
+      locale: target.locale,
+      model: target.model,
+      err: e instanceof Error ? e.message : e,
+    });
+    return null;
+  }
+}
+
+function cachedSpeech(locale: CoachLocale, part: SpeechPart, text: string): Promise<SpeechAudio | null> {
+  pruneSpeechCache();
+  const key = `${locale}|${part}|${text}`;
+  const hit = speechCache.get(key);
+  if (hit && Date.now() - hit.at <= SPEECH_CACHE_MS) return hit.promise;
+  const promise = synthesizeSpeech(text, locale).then((audio) => {
+    if (!audio) speechCache.delete(key);
+    return audio;
+  });
+  speechCache.set(key, { at: Date.now(), promise });
+  return promise;
+}
+
+/** Start first-sentence TTS as soon as the text reply exists. */
+function warmSpeech(reply: string, locale: CoachLocale) {
+  const input = speechText(applyPronunciation(reply, locale));
+  if (!input) return;
+  const { lead, rest } = splitLeadAndRest(input);
+  void cachedSpeech(locale, "lead", lead);
+  if (rest) void cachedSpeech(locale, "rest", rest);
+}
+
 router.post("/chat", async (req, res) => {
   const userId = await resolveUserId(req);
   if (!userId) return res.status(401).json({ error: "Unauthorized" });
@@ -212,12 +328,13 @@ router.post("/chat", async (req, res) => {
         model: "unsloth/Qwen3.5-4B-GGUF",
         messages: [{ role: "system", content: personaPrompt(summary) }, ...history],
         temperature: 0.7,
-        max_tokens: 220,
+        max_tokens: 120,
       },
       { timeoutMs: 60_000, logLabel: "coach-character-chat" }
     );
     const reply = cleanReply(readChatContent(completion));
     if (!reply) return res.status(502).json({ error: "Empty reply" });
+    warmSpeech(reply, locale);
     return res.json({ reply });
   } catch (e) {
     console.error("[CoachCharacter] chat error", e instanceof Error ? e.message : e);
@@ -244,59 +361,20 @@ router.post("/speech", async (req, res) => {
   if (!userId) return res.status(401).json({ error: "Unauthorized" });
   const raw = typeof req.body?.text === "string" ? req.body.text : "";
   const locale = readLocale(req.body?.locale);
-  const input = speechText(applyPronunciation(raw, locale));
-  if (!input) return res.status(400).json({ error: "text is required" });
-  const target = ttsTarget(locale);
-
-  const url = `${target.baseUrl}/audio/speech`;
-  const key = ttsApiKey();
-  const started = Date.now();
-  console.log("[CoachCharacter] speech request", {
-    locale: target.locale,
-    chars: input.length,
-    url,
-    model: target.model,
-    voice: target.voice,
+  const part = readSpeechPart(req.body?.part);
+  const prepared = speechText(applyPronunciation(raw, locale));
+  if (!prepared) return res.status(400).json({ error: "text is required" });
+  const split = part === "lead" ? splitLeadAndRest(prepared) : { lead: prepared, rest: "" };
+  const input = part === "lead" ? split.lead : prepared;
+  const audio = await cachedSpeech(locale, part, input);
+  if (!audio) return res.status(503).json({ error: "Voice is offline" });
+  return res.json({
+    audioBase64: audio.audioBase64,
+    mimeType: audio.mimeType,
+    locale,
+    voice: ttsTarget(locale).voice,
+    restText: part === "lead" && split.rest ? split.rest : undefined,
   });
-  try {
-    const r = await undiciFetch(url, {
-      method: "POST",
-      headers: withNgrokHeaders(url, {
-        "Content-Type": "application/json",
-        ...(key ? { Authorization: `Bearer ${key}` } : {}),
-      }),
-      body: JSON.stringify({
-        input,
-        model: target.model,
-        voice: target.voice,
-        language: target.language,
-        response_format: "wav",
-      }),
-      dispatcher: new Agent({ headersTimeout: 90_000, bodyTimeout: 90_000, connectTimeout: 5_000 }),
-    });
-    if (!r.ok) {
-      const detail = (await r.text()).slice(0, 200);
-      console.warn("[CoachCharacter] speech HTTP error", {
-        status: r.status,
-        detail,
-        locale: target.locale,
-        model: target.model,
-        voice: target.voice,
-      });
-      return res.status(503).json({ error: "Voice is offline" });
-    }
-    const buf = Buffer.from(await r.arrayBuffer());
-    const mimeType = r.headers.get("content-type")?.split(";")[0]?.trim() || "audio/wav";
-    console.log("[CoachCharacter] speech ok", { locale: target.locale, bytes: buf.length, ms: Date.now() - started });
-    return res.json({ audioBase64: buf.toString("base64"), mimeType, locale: target.locale, voice: target.voice });
-  } catch (e) {
-    console.warn("[CoachCharacter] speech unavailable", {
-      locale: target.locale,
-      model: target.model,
-      err: e instanceof Error ? e.message : e,
-    });
-    return res.status(503).json({ error: "Voice is offline" });
-  }
 });
 
 router.post("/transcribe", async (req, res) => {
