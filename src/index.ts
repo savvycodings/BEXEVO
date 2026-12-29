@@ -61,6 +61,18 @@ app.use(cors({
   ],
 }))
 
+// Coach reviews carry captured frames as base64 images, which exceed the default 100kb limit.
+app.post(
+  ['/api/auth/coach/review/:id/submit', '/coach/review/:id/submit'],
+  express.json({ limit: '25mb' }),
+  (err: { status?: number }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err?.status === 413) {
+      res.status(413).json({ error: 'This review is too large to send. Remove a few drawings and try again.' })
+      return
+    }
+    next(err)
+  }
+)
 app.use(express.json())
 app.use(express.urlencoded({ extended: true }))
 

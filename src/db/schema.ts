@@ -784,6 +784,29 @@ export const coachSentVideo = pgTable(
   ]
 );
 
+/** A video a coach posts to their playlist for all of their students. */
+export const coachPlaylistVideo = pgTable(
+  "coach_playlist_video",
+  {
+    id: text("id").primaryKey(),
+    coachUserId: text("coachUserId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    techniqueVideoId: text("techniqueVideoId")
+      .notNull()
+      .references(() => techniqueVideo.id, { onDelete: "cascade" }),
+    category: text("category"),
+    strokePreset: text("strokePreset"),
+    shotLabel: text("shotLabel"),
+    difficulty: integer("difficulty").notNull().default(50),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+  },
+  (table) => [
+    index("coach_playlist_video_coach_created_idx").on(table.coachUserId, table.createdAt),
+    uniqueIndex("coach_playlist_video_video_idx").on(table.techniqueVideoId),
+  ]
+);
+
 /** One row per coach-drawn/commented frame annotation. */
 export const coachReviewAnnotation = pgTable(
   "coach_review_annotation",
