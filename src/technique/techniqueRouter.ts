@@ -229,6 +229,7 @@ import {
 } from '../lib/cloudinaryUpload'
 import { fal } from '@fal-ai/client'
 import { fakesEnabled, readJsonFixture } from '../e2e/fakes'
+import { streamLocalVideoFallback } from './localVideoFallback'
 import { runPoseCorrectionVideoJob } from './poseCorrection/job'
 import { PoseCorrectionError, resolveStrengths } from './poseCorrection/inputs'
 
@@ -975,6 +976,8 @@ router.get('/video/:id', async (req, res) => {
 
     const filePath = video.cloudinaryPublicId
     if (!fs.existsSync(filePath)) {
+      if (await streamLocalVideoFallback(id, req, res)) return
+      if (res.headersSent || res.destroyed) return
       return res.status(404).json({ error: 'Video file missing' })
     }
 

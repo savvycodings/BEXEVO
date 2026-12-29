@@ -37,6 +37,18 @@ import {
   normalizeCoachAnnotations,
 } from "./coachAnnotations";
 import { normalizeSpecialties } from "./coachSpecialties";
+import {
+  createPlaylistVideo,
+  getPlaylistVideo,
+  isCoachStudent,
+  listPlaylistVideos,
+  listReceivedVideos,
+  parseDifficulty,
+  playlistByVideoIds,
+  playlistVideoForClient,
+  setPlaylistDifficulty,
+  sharePlaylistWithStudent,
+} from "./coachPlaylist";
 
 const router = express.Router();
 router.use(express.json({ limit: "50mb" }));
@@ -472,14 +484,22 @@ router.post("/review/:id/submit", async (req, res) => {
       })
       .where(and(eq(coachVideoReview.id, id), eq(coachVideoReview.coachUserId, userId)));
 
+    const reviewedAnalysis = review.techniqueAnalysisId
+      ? await db.query.techniqueAnalysis.findFirst({
+          where: (a, { eq: _eq }) => _eq(a.id, review.techniqueAnalysisId!),
+        })
+      : null;
+    const reviewedShot = deriveShotLabelFromAnalysis(reviewedAnalysis ?? null)?.trim();
     await db.insert(userNotification).values({
       id: randomUUID(),
       userId: review.studentUserId,
       kind: "coach_review_ready",
-      title: "Coach feedback is ready",
+      title: "Your coach reviewed your video",
       body: coachFeedbackText
         ? coachFeedbackText.slice(0, 180)
-        : "Open your activity to see the coach review and marks.",
+        : reviewedShot
+          ? `Tap to see the feedback on your ${reviewedShot}.`
+          : "Tap to see your coach's feedback.",
       refType: "coach_video_review",
       refId: review.id,
       createdAt: now,
@@ -646,6 +666,10 @@ router.get("/sent-video/:id", async (req, res) => {
     const canRead =
       sent.studentUserId === userId || sent.coachUserId === userId;
     if (!canRead) return res.status(403).json({ error: "Forbidden" });
+    if (sent.coachUserId !== userId && !(await isCoachStudent(sent.coachUserId, userId))) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+    const playlist = (await playlistByVideoIds([sent.techniqueVideoId])).get(sent.techniqueVideoId);
 
     if (sent.studentUserId === userId && !sent.viewedAt) {
       await db
@@ -669,12 +693,124 @@ router.get("/sent-video/:id", async (req, res) => {
         skillLevel: sent.skillLevel,
         viewId: sent.viewId,
         note: sent.note,
+        difficulty: playlist?.difficulty ?? null,
         createdAt: sent.createdAt,
       },
     });
   } catch (e: any) {
     console.error("[Coach] get sent-video error", e);
     return res.status(500).json({ error: "Failed to load video" });
+  }
+});
+
+/** Student: videos received from their coaches. */
+router.get("/received-videos", async (req, res) => {
+  try {
+    const userId = await resolveUserId(req);
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+    const coachUserId = String(req.query?.coachUserId || "").trim();
+    return res.json({ videos: await listReceivedVideos(userId, coachUserId || undefined) });
+  } catch (e: any) {
+    console.error("[Coach] received-videos error", e);
+    return res.status(500).json({ error: "Failed to load videos" });
+  }
+});
+
+async function resolveCoachId(req: express.Request, res: express.Response): Promise<string | null> {
+  const userId = await resolveUserId(req);
+  if (!userId) {
+    res.status(401).json({ error: "Unauthorized" });
+    return null;
+  }
+  const profile = await db.query.userProfile.findFirst({
+    where: (p, { eq: _eq }) => _eq(p.userId, userId),
+  });
+  if (profile?.coachStudentRole !== "coach") {
+    res.status(403).json({ error: "Forbidden" });
+    return null;
+  }
+  return userId;
+}
+
+function optionalText(value: unknown, max = 120): string | null {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null;
+}
+
+/** Coach playlist: the coach's own videos shared with all of their students. */
+router.get("/playlist", async (req, res) => {
+  try {
+    const coachUserId = await resolveCoachId(req, res);
+    if (!coachUserId) return;
+    return res.json({ videos: await listPlaylistVideos(coachUserId) });
+  } catch (e: any) {
+    console.error("[Coach] playlist list error", e);
+    return res.status(500).json({ error: "Failed to load playlist" });
+  }
+});
+
+router.post("/playlist", async (req, res) => {
+  try {
+    const coachUserId = await resolveCoachId(req, res);
+    if (!coachUserId) return;
+    sentVideoUpload.single("video")(req, res, async (err: unknown) => {
+      if (err) {
+        const tooLarge = err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE";
+        return res.status(400).json({
+          error: tooLarge
+            ? "Only MP4 and MOV videos up to 50MB are allowed"
+            : err instanceof Error
+              ? err.message
+              : "Invalid upload",
+        });
+      }
+      try {
+        if (!req.file?.buffer?.length) return res.status(400).json({ error: "No video file" });
+        const result = await createPlaylistVideo({
+          coachUserId,
+          uploadRoot: TECHNIQUE_UPLOAD_ROOT,
+          file: req.file,
+          category: optionalText(req.body?.category),
+          strokePreset: optionalText(req.body?.strokePreset),
+          shotLabel: optionalText(req.body?.shotLabel),
+          difficulty: parseDifficulty(req.body?.difficulty) ?? 50,
+        });
+        return res.json({ ok: true, sentVideoId: result.video.id, ...result });
+      } catch (e: any) {
+        console.error("[Coach] playlist upload error", e);
+        return res.status(500).json({ error: "Failed to upload video" });
+      }
+    });
+  } catch (e: any) {
+    console.error("[Coach] playlist upload error", e);
+    return res.status(500).json({ error: "Failed to upload video" });
+  }
+});
+
+router.get("/playlist/:id", async (req, res) => {
+  try {
+    const coachUserId = await resolveCoachId(req, res);
+    if (!coachUserId) return;
+    const row = await getPlaylistVideo(String(req.params?.id || ""));
+    if (!row || row.coachUserId !== coachUserId) return res.status(404).json({ error: "Not found" });
+    return res.json({ video: playlistVideoForClient(row) });
+  } catch (e: any) {
+    console.error("[Coach] playlist get error", e);
+    return res.status(500).json({ error: "Failed to load video" });
+  }
+});
+
+router.post("/playlist/:id/difficulty", async (req, res) => {
+  try {
+    const coachUserId = await resolveCoachId(req, res);
+    if (!coachUserId) return;
+    const difficulty = parseDifficulty(req.body?.difficulty);
+    if (difficulty == null) return res.status(400).json({ error: "Invalid difficulty" });
+    const row = await setPlaylistDifficulty(String(req.params?.id || ""), coachUserId, difficulty);
+    if (!row) return res.status(404).json({ error: "Not found" });
+    return res.json({ ok: true, video: playlistVideoForClient(row) });
+  } catch (e: any) {
+    console.error("[Coach] playlist update error", e);
+    return res.status(500).json({ error: "Failed to update video" });
   }
 });
 
@@ -961,13 +1097,16 @@ router.get("/students/:studentUserId/uploads", async (req, res) => {
     }
     const studentRows = studentRowsAsc.reverse();
 
+    await sharePlaylistWithStudent(studentUserId, [coachUserId]);
     const sentVideos = await db.query.coachSentVideo.findMany({
       where: (s, { and: _and, eq: _eq }) =>
         _and(_eq(s.coachUserId, coachUserId), _eq(s.studentUserId, studentUserId)),
       orderBy: (s, { desc: _desc }) => [_desc(s.createdAt)],
     });
+    const playlist = await playlistByVideoIds(sentVideos.map((s) => s.techniqueVideoId));
 
     const coachSentRows = sentVideos.map((s) => {
+      const playlistVideo = playlist.get(s.techniqueVideoId);
       const title =
         (typeof s.shotLabel === "string" && s.shotLabel.trim()) ||
         (typeof s.strokePreset === "string" && s.strokePreset.trim()) ||
@@ -978,6 +1117,8 @@ router.get("/students/:studentUserId/uploads", async (req, res) => {
         kind: "coach_sent" as const,
         reviewId: null as string | null,
         sentVideoId: s.id,
+        playlistVideoId: playlistVideo?.id ?? null,
+        difficulty: playlistVideo?.difficulty ?? null,
         techniqueVideoId: s.techniqueVideoId,
         techniqueAnalysisId: null as string | null,
         videoPath: `/technique/video/${s.techniqueVideoId}`,

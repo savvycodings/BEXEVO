@@ -18,6 +18,7 @@ import {
   userNotification,
   coachStudentChat,
   coachStudentChatMessage,
+  follow,
 } from "../db";
 import {
   headlineScoreFromAnalysis,
@@ -1528,6 +1529,59 @@ router.post("/coach-students", async (req, res) => {
   } catch (e: any) {
     console.error("[Profile] coach-students POST error", e);
     return res.status(500).json({ error: "Failed to invite student" });
+  }
+});
+
+/** Coach viewing a player's public profile: all-time average score, following count, invite state. */
+router.get("/users/:userId/coach-view", async (req, res) => {
+  try {
+    const coachUserId = await resolveUserId(req);
+    if (!coachUserId) return res.status(401).json({ error: "Unauthorized" });
+    if ((await getCoachStudentRole(coachUserId)) !== "coach") {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+    const targetId = String(req.params.userId || "").trim();
+    if (!targetId) return res.status(400).json({ error: "Missing user id" });
+
+    await ensureCoachStudentInviteTable();
+    const [analyses, following, link, invite] = await Promise.all([
+      db
+        .select({
+          ai: sql<Record<string, unknown> | null>`${techniqueAnalysis.metrics} -> 'ai_analysis'`,
+        })
+        .from(techniqueAnalysis)
+        .where(and(eq(techniqueAnalysis.userId, targetId), eq(techniqueAnalysis.status, "completed")))
+        .orderBy(desc(techniqueAnalysis.createdAt))
+        .limit(500),
+      db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(follow)
+        .where(eq(follow.followerUserId, targetId)),
+      db.query.coachStudent.findFirst({
+        where: (cs, { and: _and, eq: _eq }) =>
+          _and(_eq(cs.coachUserId, coachUserId), _eq(cs.studentUserId, targetId)),
+      }),
+      db.query.coachStudentInvite.findFirst({
+        where: (inv, { and: _and, eq: _eq }) =>
+          _and(_eq(inv.coachUserId, coachUserId), _eq(inv.studentUserId, targetId)),
+      }),
+    ]);
+
+    const scores = analyses
+      .map((a) => headlineScoreFromAnalysis(a.ai))
+      .filter((s): s is number => typeof s === "number" && Number.isFinite(s));
+    const averageScore = scores.length
+      ? Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length)
+      : null;
+
+    return res.json({
+      averageScore,
+      followingCount: Number(following[0]?.n ?? 0),
+      inviteStatus: link ? "student" : invite?.status === "pending" ? "pending" : "none",
+    });
+  } catch (e: any) {
+    console.error("[Profile] coach-view GET error", e);
+    return res.status(500).json({ error: "Failed to load player" });
   }
 });
 
