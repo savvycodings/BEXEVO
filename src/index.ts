@@ -32,6 +32,7 @@ import { getDataDeletionHtml } from './dataDeletionHtml'
 import { warnIfXevoModelMismatch } from './lib/xevoLlm'
 import { assertFakesAllowed, mountE2eRoutes, watchOutboundFetch } from './e2e/fakes'
 import drillsMediaRouter from './drills/drillsMediaRouter'
+import idealFormMediaRouter from './idealForm/idealFormMediaRouter'
 
 // Refuse e2e fakes in production before anything else starts.
 try {
@@ -202,6 +203,8 @@ app.use('/uploads/technique-holograms', express.static(hologramUploadRoot()))
 app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')))
 // Drill progression videos (Railway bucket via DRILLS_S3_*).
 app.use('/drills', drillsMediaRouter)
+// Your Shot VS Ideal Form clips only (Railway bucket via IDEAL_FORM_S3_*).
+app.use('/ideal-form', idealFormMediaRouter)
 // Filmed pro clip for Save & Track / Compare (not the orange hologram).
 app.get('/pro-library/source/:preset/:view', streamProLibrarySource)
 // CoreShots labeled impact stills (Seedance input / interim pro contact PNG).
