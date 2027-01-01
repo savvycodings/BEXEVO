@@ -801,6 +801,41 @@ async function canReadTechniqueAnalysis(requesterId: string, analysisUserId: str
   return !!link
 }
 
+/** Pending coach reviews for a student clip, created only after analysis succeeds. */
+async function createCoachReviewsForAnalysis(
+  studentUserId: string,
+  techniqueVideoId: string,
+  analysisId: string
+): Promise<void> {
+  const links = await db.query.coachStudent.findMany({
+    where: (cs, { eq: _eq }) => _eq(cs.studentUserId, studentUserId),
+  })
+  const coachIds = Array.from(
+    new Set(
+      links
+        .map((l) => l.coachUserId)
+        .filter((coachId): coachId is string => !!coachId && coachId !== studentUserId)
+    )
+  )
+  if (coachIds.length === 0) return
+  const now = new Date()
+  await db
+    .insert(coachVideoReview)
+    .values(
+      coachIds.map((coachUserId) => ({
+        id: randomUUID(),
+        coachUserId,
+        studentUserId,
+        techniqueVideoId,
+        techniqueAnalysisId: analysisId,
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+      }))
+    )
+    .onConflictDoNothing()
+}
+
 async function resolveUserId(req: express.Request): Promise<string | null> {
   const authSession = await auth.api
     .getSession({
@@ -864,9 +899,6 @@ router.post('/upload', upload.single('video'), async (req, res) => {
     const id = randomUUID()
     const ext = path.extname(req.file.originalname || '') || '.mp4'
     const filePath = path.join(UPLOAD_ROOT, `${id}${ext}`)
-    const sendVideoToCoachRaw = String(req.body?.sendVideoToCoach ?? '').trim()
-    const sendVideoToCoach =
-      sendVideoToCoachRaw === '1' || /^true$/i.test(sendVideoToCoachRaw)
 
     console.log('[Technique] Writing video to disk...', { filePath })
     await fs.promises.writeFile(filePath, req.file.buffer)
@@ -906,43 +938,12 @@ router.post('/upload', upload.single('video'), async (req, res) => {
     })
     console.log('[Technique] DB insert done, id:', id)
 
-    let coachReviewCreated = 0
-    if (sendVideoToCoach) {
-      const links = await db.query.coachStudent.findMany({
-        where: (cs, { eq: _eq }) => _eq(cs.studentUserId, userId),
-      })
-      const coachIds = Array.from(
-        new Set(
-          links
-            .map((l) => l.coachUserId)
-            .filter((coachId): coachId is string => !!coachId && coachId !== userId)
-        )
-      )
-      if (coachIds.length > 0) {
-        const now = new Date()
-        await db
-          .insert(coachVideoReview)
-          .values(
-            coachIds.map((coachUserId) => ({
-              id: randomUUID(),
-              coachUserId,
-              studentUserId: userId,
-              techniqueVideoId: id,
-              status: 'pending',
-              createdAt: now,
-              updatedAt: now,
-            }))
-          )
-          .onConflictDoNothing()
-        coachReviewCreated = coachIds.length
-      }
-    }
-
+    // Coach reviews are created only after analysis completes successfully.
     const payload = {
       id,
       url: publicPath,
       publicId: filePath,
-      coachReviewCreated,
+      coachReviewCreated: 0,
       ...(dims ? { width: dims.width, height: dims.height } : {}),
       lowResolution: false,
       minRecommendedShortSide: MIN_RECOMMENDED_SHORT_SIDE,
@@ -1313,13 +1314,19 @@ router.post('/analyze', async (req, res) => {
       return res.status(401).json({ error: 'Unauthorized' })
     }
 
-    const { techniqueVideoId, clips, videoDurationMs, contactMs, contactFrame } = req.body as {
+    const { techniqueVideoId, clips, videoDurationMs, contactMs, contactFrame, sendVideoToCoach } = req.body as {
       techniqueVideoId?: string
       clips?: Array<{ startMs: number; endMs: number }>
       videoDurationMs?: number
       contactMs?: number
       contactFrame?: number
+      sendVideoToCoach?: boolean | string | number
     }
+    const sendToCoach =
+      sendVideoToCoach === true ||
+      sendVideoToCoach === 1 ||
+      sendVideoToCoach === '1' ||
+      (typeof sendVideoToCoach === 'string' && /^true$/i.test(sendVideoToCoach.trim()))
     if (!techniqueVideoId) {
       return res.status(400).json({ error: 'Missing techniqueVideoId' })
     }
@@ -2224,6 +2231,13 @@ Rules:
       void onAnalysisCompleted(userId).catch((err) => {
         console.error('[Gamification] analysis hook failed', err)
       })
+      if (sendToCoach) {
+        try {
+          await createCoachReviewsForAnalysis(userId, techniqueVideoId, analysisId)
+        } catch (err) {
+          console.error('[Technique] Coach review create after analysis failed', err)
+        }
+      }
     }
     timer.summary()
     return res.json({ analysisId })
